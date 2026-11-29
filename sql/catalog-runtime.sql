@@ -1,3 +1,5 @@
+-- ВНИМАНИЕ: актуальная версия kitapta_save_book (с разбором нескольких авторов) находится в sql/authors-runtime.sql.
+-- Если запускаете этот файл заново, после него запустите authors-runtime.sql ещё раз.
 begin;
 create or replace function public.kitapta_save_book(p_id text, p_values jsonb, p_create boolean, p_genres text[])
 returns text language plpgsql security invoker set search_path = public as $$

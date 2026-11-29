@@ -1,31 +1,31 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
-import raw from "@/data/transactions.json";
 import type { Book, Status } from "@/data/books";
 import { addDays, type Transaction, type TransactionWithBook } from "@/data/transactions";
 import { refreshBookStates } from "@/components/BookStatusBadge";
 
 /**
- * Общее хранилище транзакций на клиенте (пока нет бэкенда).
- * Данные сохраняются в localStorage, поэтому видны и на странице книги, и в «Транзакциях».
+ * Общее хранилище транзакций на клиенте.
+ * Источник правды — таблица transactions в Supabase (через /api/bookings/demo).
+ * localStorage — только быстрый кэш: показывается сразу, затем заменяется данными сервера.
  */
 const KEY = "kitapta:transactions:v2";
 export const ME = "Вы";
 
 /** Копия состояния на сервере: каталог считает статусы книг по ней (см. lib/bookings.ts). */
-function syncToServer(list: Transaction[]) {
+function syncToServer(list: Transaction[], removed: number[] = []) {
   if (typeof window === "undefined") return;
   fetch("/api/bookings/demo", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ items: list }),
+    body: JSON.stringify({ items: list, removed }),
   })
     .then(() => refreshBookStates(true))
     .catch(() => undefined);
 }
 
-const initial = raw as Transaction[];
+const initial: Transaction[] = [];
 let state: Transaction[] = initial;
 let loaded = false;
 const listeners = new Set<() => void>();
@@ -35,24 +35,36 @@ function load() {
   loaded = true;
   try {
     const s = localStorage.getItem(KEY);
-    if (s) {
-      state = JSON.parse(s) as Transaction[];
-      const snapshot = state;
-      setTimeout(() => syncToServer(snapshot), 0); // сервер должен видеть то же, что и пользователь
-    }
+    if (s) state = JSON.parse(s) as Transaction[];
   } catch {
     /* localStorage недоступен — работаем в памяти */
   }
+  // актуальное состояние берём с сервера; кэш браузера его не перезаписывает
+  fetch("/api/bookings/demo", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j: { items?: Transaction[] } | null) => {
+      if (!j || !Array.isArray(j.items)) return;
+      state = j.items;
+      try {
+        localStorage.setItem(KEY, JSON.stringify(state));
+      } catch {
+        /* ignore */
+      }
+      listeners.forEach((l) => l());
+    })
+    .catch(() => undefined);
 }
 
 function set(next: Transaction[]) {
+  const kept = new Set(next.map((t) => t.id));
+  const removed = state.filter((t) => !kept.has(t.id)).map((t) => t.id);
   state = next;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
     /* ignore */
   }
-  syncToServer(next);
+  syncToServer(next, removed);
   listeners.forEach((l) => l());
 }
 

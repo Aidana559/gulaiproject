@@ -14,11 +14,11 @@ import {
   reasonLabel,
 } from "@/lib/reports";
 import { REPORTS_FILE, applyDecision, normalizeReport as normalize, withReportsLock as withLock } from "@/lib/reports-server";
+import { getReview, getReviewsByIds, removeReview } from "@/lib/reviews-store";
 import { bad, forbidden, getActor, isOwner, isStaff, unauthorized } from "@/lib/server-auth";
 import type { Report, ReportDecision, ReportStatus, ReportTargetType, Review, User } from "@/lib/types";
 
 const FILE = REPORTS_FILE;
-const REVIEWS = "reviews.json";
 const TARGET_TYPES: ReportTargetType[] = ["book", "review", "user"];
 
 const snippet = (s: string, n = 200) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -30,7 +30,7 @@ export async function GET(req: Request) {
 
   const reports = (await readJson<Report[]>(FILE, [])).map(normalize);
   const books = await getAllBooks({ includeHidden: true });
-  const reviews = await readJson<Review[]>(REVIEWS, []);
+  const reviews = await getReviewsByIds(reports.filter((r) => r.targetType === "review").map((r) => r.targetId));
   const users = await readJson<User[]>("users.json", []);
 
   const perTarget = new Map<string, number>();
@@ -115,8 +115,7 @@ export async function POST(req: Request) {
     targetId = String(book.id);
     targetLabel = book.title;
   } else if (targetType === "review") {
-    const reviews = await readJson<Review[]>(REVIEWS, []);
-    const rev = reviews.find((r) => r.id === targetId);
+    const rev = await getReview(targetId);
     if (!rev) return bad("Отзыв не найден");
     if (rev.authorId === String(actor.id)) return bad("Нельзя пожаловаться на свой отзыв");
     targetLabel = `${rev.authorName}: ${snippet(rev.text || `оценка ${rev.rating}/5`)}`;
@@ -265,10 +264,8 @@ export async function PATCH(req: Request) {
         if (!ok) return bad(d === "book_hidden" ? "Сначала скройте книгу" : "Сначала удалите книгу");
       }
       if (d === "review_deleted") {
-        const reviews = await readJson<Review[]>(REVIEWS, []);
-        if (reviews.some((rev) => rev.id === r.targetId)) {
-          await writeJson(REVIEWS, reviews.filter((rev) => rev.id !== r.targetId));
-        }
+        // персонал удаляет отзыв по жалобе; если отзыв уже удалён — это не ошибка
+        await removeReview(r.targetId, by.id, true);
       }
 
       applyDecision(r, d, by, note);

@@ -5,7 +5,7 @@ import { categoryLabels, categoryLabelsSingular, normalizeCategory, normalizeGen
 import { readJson, uid, withLock } from "./db";
 import { MAX_GENRES, bookState } from "./moderation-shared";
 import { genresOf } from "./genres";
-import { getBookStates } from "./bookings";
+import { getBookStates, referencedBookIds } from "./bookings";
 import { readSupabaseBooks, saveSupabaseBook, incrementSupabaseViews } from "./supabase-books";
 import { getTaxonomy } from "./taxonomy-store";
 const RU = new Intl.Collator("ru", {
@@ -262,7 +262,9 @@ async function maxReferencedBookNumber(): Promise<number> {
     if (Number.isFinite(n) && n > max) max = n;
   };
   type Ref = { bookId?: unknown; targetType?: string; targetId?: unknown };
-  for (const file of ["bookings.json", "moderation-log.json", "reports.json", "reviews.json", "transactions.json", "demo-tx-state.json"]) {
+  // брони, транзакции и отзывы — из Supabase
+  for (const n of await referencedBookIds()) bump(n);
+  for (const file of ["moderation-log.json", "reports.json"]) {
     for (const r of await readJson<Ref[]>(file, [])) {
       bump(r.bookId);
       if (r.targetType === "book") bump(r.targetId);

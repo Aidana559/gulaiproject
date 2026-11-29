@@ -11,7 +11,7 @@ import {
   patchBook,
   saveCoverFile,
 } from "@/lib/books-store";
-import { readJson, writeJson } from "@/lib/db";
+import { deleteBookReviews } from "@/lib/reviews-store";
 import {
   bad,
   forbidden,
@@ -33,7 +33,7 @@ import {
 import { getBookStates } from "@/lib/bookings";
 import { canManageOwnListings, checkListingAccess } from "@/lib/listing-access";
 import { REASON_MAX, REASON_MIN } from "@/lib/moderation-shared";
-import type { Review, User } from "@/lib/types";
+import type { User } from "@/lib/types";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -299,7 +299,7 @@ export async function DELETE(req: Request, { params }: Ctx) {
   if (!mine && !isStaff(actor)) return forbidden();
 
   // Автор не может удалить книгу, пока по ней есть активная бронь или выдача.
-  // Мягкое удаление сохраняет историю операций (bookings.json не трогаем).
+  // Мягкое удаление сохраняет историю операций (брони в БД не трогаем).
   if (mine) {
     const state = (await getBookStates())[String(book.id)];
     if (state) {
@@ -326,11 +326,7 @@ export async function DELETE(req: Request, { params }: Ctx) {
   // Автор удаляет своё объявление — вместе с отзывами; жалобы сохраняются в истории.
   // Администрация удаляет «мягко»: отзывы и жалобы остаются, чтобы книгу можно было восстановить.
   if (mine) {
-    const reviews = await readJson<Review[]>("reviews.json", []);
-    await writeJson(
-      "reviews.json",
-      reviews.filter((r) => !(r.targetType === "book" && r.targetId === id)),
-    );
+    await deleteBookReviews(String(book.id));
     // Жалобы не удаляем: они уходят в «Историю» (решение: книга удалена, закрыл автор объявления).
     await closeReportsForTarget("book", String(book.id), "book_deleted", {
       id: String(actor.id),

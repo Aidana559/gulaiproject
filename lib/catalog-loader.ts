@@ -1,6 +1,7 @@
 import type { Book, Category } from "@/data/books";
 import { readJson, readJsonShared, withLock, writeJson } from "./db";
 import { CATEGORY_TARGET, ID_POOLS, catalogPlan, type Slot } from "./catalog-seed";
+import { referencedBookIds } from "./bookings";
 
 /**
  * Автозагрузка каталога из Google Books API.
@@ -20,7 +21,6 @@ export const CATALOG_FILE = "catalog-books.json";
 const USER_FILE = "user-books.json";
 const FIRST_ID = 2001; // запасной диапазон id, если id категории (ID_POOLS) закончились
 const SCHEMA = 2; // версия формата каталога (id по ID_POOLS, только русские книги)
-const BOOKINGS_FILE = "bookings.json";
 const OWNER = "Библиотека";
 const API = process.env.GOOGLE_BOOKS_API_URL ?? "https://www.googleapis.com/books/v1/volumes";
 const COOLDOWN_MS = 5 * 60 * 1000; // как часто ensureCatalog() вообще заглядывает в каталог (дёшево, без сети)
@@ -300,7 +300,9 @@ async function appendBooks(cat: Category, items: { c: Candidate; genres: string[
     const list = await readJson<CatalogBook[]>(CATALOG_FILE, []);
     const users = await readJson<{ id: number | string }[]>(USER_FILE, []);
     const used = new Set([...list, ...users].map((b) => Number(b.id)));
-    for (const file of [BOOKINGS_FILE, "transactions.json", "demo-tx-state.json", "moderation-log.json", "reports.json", "reviews.json"]) {
+    // брони, транзакции и отзывы — из Supabase
+    for (const id of await referencedBookIds()) used.add(id);
+    for (const file of ["moderation-log.json", "reports.json"]) {
       const rows = await readJson<{ bookId?: unknown; targetType?: string; targetId?: unknown }[]>(file, []);
       for (const row of rows) {
         if (row.bookId != null) used.add(Number(row.bookId));
@@ -374,11 +376,7 @@ async function dedupeCatalog() {
     const list = await readJson<CatalogBook[]>(CATALOG_FILE, []);
     if (list.length < 2) return;
 
-    const used = new Set<number>();
-    for (const f of [BOOKINGS_FILE, "transactions.json", "demo-tx-state.json"]) {
-      const rows = await readJson<{ bookId?: number }[]>(f, []);
-      for (const r of rows) if (r.bookId != null) used.add(Number(r.bookId));
-    }
+    const used = new Set<number>(await referencedBookIds());
 
     const priority = [...list].sort(
       (a, b) => Number(used.has(Number(b.id))) - Number(used.has(Number(a.id))) || Number(a.id) - Number(b.id),
@@ -405,32 +403,18 @@ async function dedupeCatalog() {
   });
 }
 
-/** Бронировать могут только обычные пользователи: брони админов и модераторов удаляем */
-async function purgeStaffBookings() {
-  const users = await readJson<{ id: string; role?: string }[]>("users.json", []);
-  const staff = new Set(users.filter((u) => u.role === "admin" || u.role === "moderator").map((u) => String(u.id)));
-  if (staff.size === 0) return;
-  await withLock("bookings", async () => {
-    const list = await readJson<{ userId?: string }[]>(BOOKINGS_FILE, []);
-    const kept = list.filter((b) => !staff.has(String(b.userId)));
-    if (kept.length !== list.length) await writeJson(BOOKINGS_FILE, kept);
-  });
-}
-
 type G0 = { __catalogMaintained?: boolean; __catalogTopUpAt?: number };
 const g0 = globalThis as unknown as G0;
 
 /** Разовая чистка данных. Раньше выполнялась каждые 5 минут внутри запроса каталога (6+ чтений и разборов файлов). */
 async function maintainOnce() {
   if (g0.__catalogMaintained) return;
-  await purgeStaffBookings();
   await purgeNonRussian();
   await dedupeCatalog();
   g0.__catalogMaintained = true;
 }
 
 async function run() {
-  const firstRun = !g0.__catalogMaintained;
   await maintainOnce();
 
   const existing = await readJsonShared<CatalogBook[]>(CATALOG_FILE, []);
@@ -441,7 +425,6 @@ async function run() {
 
   const topUpDue = !g0.__catalogTopUpAt || Date.now() - g0.__catalogTopUpAt >= TOPUP_COOLDOWN_MS;
   if (missing.length === 0 || !topUpDue) {
-    if (firstRun) await syncBookingLabels(); // подписи броней сверяем при старте, дальше — только при изменении каталога
     return;
   }
   g0.__catalogTopUpAt = Date.now();
@@ -467,36 +450,11 @@ async function run() {
       await appendBooks(cat, items);
     }),
   );
-  await syncBookingLabels();
 }
 
 /** true, если каталог пуст (первый запуск): только тогда запрос каталога имеет смысл подождать загрузку. */
 export async function catalogIsEmpty(): Promise<boolean> {
   return (await readJsonShared<unknown[]>(CATALOG_FILE, [])).length === 0;
-}
-
-/**
- * Брони ссылаются на книги по id. Названия/авторы в них — подписи для показа;
- * приводим их к книгам каталога с тем же id. Статусы, даты и пользователи не меняются.
- */
-async function syncBookingLabels() {
-  const catalog = await readJson<CatalogBook[]>(CATALOG_FILE, []);
-  if (catalog.length === 0) return;
-  const byId = new Map(catalog.map((b) => [Number(b.id), b]));
-  await withLock("bookings", async () => {
-    const list = await readJson<{ bookId?: number; bookTitle?: string; bookAuthor?: string }[]>(BOOKINGS_FILE, []);
-    let changed = false;
-    for (const b of list) {
-      const book = byId.get(Number(b.bookId));
-      if (!book) continue;
-      if (b.bookTitle !== book.title || b.bookAuthor !== book.author) {
-        b.bookTitle = book.title;
-        b.bookAuthor = book.author;
-        changed = true;
-      }
-    }
-    if (changed) await writeJson(BOOKINGS_FILE, list);
-  });
 }
 
 type G = { __catalogJob?: Promise<void>; __catalogLast?: number };
