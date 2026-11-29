@@ -7,6 +7,7 @@ import Avatar from "@/components/Avatar";
 import { getTaxonomy } from "@/lib/taxonomy-store";
 import { getAllBooks, isHiddenNow, isPendingReview } from "@/lib/books-store";
 import { readJson } from "@/lib/db";
+import { listReports } from "@/lib/reports-store";
 import { listAllBookings } from "@/lib/bookings";
 import { TARGET_LABEL } from "@/lib/reports";
 import type { Report } from "@/lib/types";
@@ -19,7 +20,7 @@ const fmt = (iso?: string) => iso ? iso.slice(0, 10).split("-").reverse().join("
 
 export default async function AdminOverviewPage() {
   const [books, users, bookings, reports, taxonomy] = await Promise.all([
-    getAllBooks({ includeHidden: true }), readJson<U[]>("users.json", []), (listAllBookings() as Promise<B[]>), readJson<Report[]>("reports.json", []), getTaxonomy(),
+    getAllBooks({ includeHidden: true }), readJson<U[]>("users.json", []), (listAllBookings() as Promise<B[]>), listReports() as Promise<Report[]>, getTaxonomy(),
   ]);
   const today = new Date().toISOString().slice(0, 10);
   const openReports = reports.filter(r => ["new", "in_review", "open"].includes(r.status));
