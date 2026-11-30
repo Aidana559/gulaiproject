@@ -6,7 +6,7 @@ import UserLink from "@/components/UserLink";
 import Avatar from "@/components/Avatar";
 import { getTaxonomy } from "@/lib/taxonomy-store";
 import { getAllBooks, isHiddenNow, isPendingReview } from "@/lib/books-store";
-import { readJson } from "@/lib/db";
+import { listUsers } from "@/lib/users-store";
 import { listReports } from "@/lib/reports-store";
 import { listAllBookings } from "@/lib/bookings";
 import { TARGET_LABEL } from "@/lib/reports";
@@ -19,9 +19,23 @@ const card = "min-w-0 rounded-2xl border border-[#e3dfd2] bg-[#fffdf7] p-5 shado
 const fmt = (iso?: string) => iso ? iso.slice(0, 10).split("-").reverse().join(".") : "—";
 
 export default async function AdminOverviewPage() {
-  const [books, users, bookings, reports, taxonomy] = await Promise.all([
-    getAllBooks({ includeHidden: true }), readJson<U[]>("users.json", []), (listAllBookings() as Promise<B[]>), listReports() as Promise<Report[]>, getTaxonomy(),
+  const [books, rawUsers, bookings, reports, taxonomy] = await Promise.all([
+    getAllBooks({ includeHidden: true }),
+    listUsers(),
+    listAllBookings() as Promise<B[]>,
+    listReports() as Promise<Report[]>,
+    getTaxonomy(),
   ]);
+  const users: U[] = rawUsers.map((u) => ({
+    id: String(u.id),
+    name: u.name,
+    email: u.email,
+    createdAt: u.createdAt,
+    blocked: u.blocked,
+    muted: u.muted,
+    avatar: u.avatar ?? undefined,
+    avatarUrl: (u as { avatarUrl?: string }).avatarUrl,
+  }));
   const today = new Date().toISOString().slice(0, 10);
   const openReports = reports.filter(r => ["new", "in_review", "open"].includes(r.status));
   const reserved = bookings.filter(b => b.status === "reserved").length;

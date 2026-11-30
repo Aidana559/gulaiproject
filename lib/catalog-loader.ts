@@ -1,24 +1,27 @@
 import type { Book, Category } from "@/data/books";
-import { readJson, readJsonShared, withLock, writeJson } from "./db";
 import { CATEGORY_TARGET, ID_POOLS, catalogPlan, type Slot } from "./catalog-seed";
 import { referencedBookIds } from "./bookings";
+import { readSupabaseBooks, saveSupabaseBook } from "./supabase-books";
+import type { ServerBook } from "./books-store";
+import { listReports } from "./reports-store";
+import { readLog } from "./moderation";
 
 /**
  * Автозагрузка каталога из Google Books API.
  *
  * Как работает:
- *  1. Читает data/catalog-books.json (там каталог лежит постоянно, переживает перезапуск).
+ *  1. Читает книги каталога из Supabase (таблица books).
  *  2. Если в какой-то категории меньше CATEGORY_TARGET книг — добирает недостающие
- *     из Google Books по плану lib/catalog-seed.ts и дописывает в файл.
- *  3. Если файл уже заполнен, в сеть не ходит.
+ *     из Google Books по плану lib/catalog-seed.ts и сохраняет в Supabase.
+ *  3. Если каталог уже заполнен, в сеть не ходит.
  *
  * Все поля книги (название, авторы, обложка, описание, ISBN, год, страницы)
  * берутся из ответа Google Books. Ничего не выдумывается: книга без названия,
  * автора, ISBN или года просто пропускается.
  */
 
+/** @deprecated каталог хранится в Supabase, файл больше не используется */
 export const CATALOG_FILE = "catalog-books.json";
-const USER_FILE = "user-books.json";
 const FIRST_ID = 2001; // запасной диапазон id, если id категории (ID_POOLS) закончились
 const SCHEMA = 2; // версия формата каталога (id по ID_POOLS, только русские книги)
 const OWNER = "Библиотека";
@@ -28,6 +31,32 @@ const COOLDOWN_MS = 5 * 60 * 1000; // как часто ensureCatalog() вооб
 // CATEGORY_TARGET, а Google их не находит, раньше сеть дёргалась каждые 5 минут (по ~30 запросов подряд).
 const TOPUP_COOLDOWN_MS = Number(process.env.CATALOG_TOPUP_COOLDOWN_MS) || 6 * 60 * 60 * 1000;
 const PAUSE_MS = 250;
+
+/** Книги библиотечного каталога (без владельца-пользователя). */
+function isCatalogBook(b: { ownerId?: string | null; owner?: string | null }): boolean {
+  return !b.ownerId || b.ownerId === "" || b.owner === OWNER;
+}
+
+async function usedBookIds(): Promise<Set<number>> {
+  const used = new Set<number>();
+  for (const b of await readSupabaseBooks()) {
+    const n = Number(b.id);
+    if (Number.isFinite(n)) used.add(n);
+  }
+  for (const id of await referencedBookIds()) used.add(id);
+  for (const r of await listReports()) {
+    if (r.targetType === "book") {
+      const n = Number(r.targetId);
+      if (Number.isFinite(n)) used.add(n);
+    }
+  }
+  for (const e of await readLog()) {
+    const n = Number(e.bookId);
+    if (Number.isFinite(n)) used.add(n);
+  }
+  return used;
+}
+
 
 export type CatalogBook = Book & {
   lang?: string;
@@ -296,73 +325,57 @@ async function loadCategory(
 
 async function appendBooks(cat: Category, items: { c: Candidate; genres: string[] }[]) {
   if (items.length === 0) return;
-  await withLock("catalog-file", async () => {
-    const list = await readJson<CatalogBook[]>(CATALOG_FILE, []);
-    const users = await readJson<{ id: number | string }[]>(USER_FILE, []);
-    const used = new Set([...list, ...users].map((b) => Number(b.id)));
-    // брони, транзакции и отзывы — из Supabase
-    for (const id of await referencedBookIds()) used.add(id);
-    for (const file of ["moderation-log.json", "reports.json"]) {
-      const rows = await readJson<{ bookId?: unknown; targetType?: string; targetId?: unknown }[]>(file, []);
-      for (const row of rows) {
-        if (row.bookId != null) used.add(Number(row.bookId));
-        if (row.targetType === "book") used.add(Number(row.targetId));
-      }
-    }
-    let next = Math.max(FIRST_ID - 1, ...Array.from(used).filter(Number.isFinite)) + 1;
-    const now = new Date().toISOString();
-    for (const { c, genres } of items) {
-      const free = (ID_POOLS[cat] ?? []).find((n) => !used.has(n));
-      const id = free ?? next++;
-      used.add(id);
-      list.push({
-        id,
-        title: c.title,
-        author: c.authors.slice(0, 3).join(", "),
-        category: cat,
-        genre: genres[0],
-        genres,
-        status: "available",
-        owner: OWNER,
-        city: "—",
-        year: c.year,
-        pages: c.pages,
-        description: c.description,
-        isbn: c.isbn,
-        googleId: c.googleId,
-        lang: "ru",
-        schema: SCHEMA,
-        coverUrl: c.cover,
-        gradient: GRADIENTS[id % GRADIENTS.length],
-        views: 0,
-        createdAt: now,
-        hidden: false,
-        deleted: false,
-      });
-    }
-    await writeJson(CATALOG_FILE, list);
-  });
+  const used = await usedBookIds();
+  let next = Math.max(FIRST_ID - 1, ...Array.from(used).filter(Number.isFinite)) + 1;
+  const now = new Date().toISOString();
+  for (const { c, genres } of items) {
+    const free = (ID_POOLS[cat] ?? []).find((n) => !used.has(n));
+    const id = free ?? next++;
+    used.add(id);
+    const book: ServerBook = {
+      id,
+      title: c.title,
+      author: c.authors.slice(0, 3).join(", "),
+      category: cat,
+      genre: genres[0],
+      genres,
+      status: "available",
+      owner: OWNER,
+      city: "—",
+      year: c.year,
+      pages: c.pages,
+      description: c.description,
+      isbn: c.isbn,
+      googleId: c.googleId,
+      coverUrl: c.cover,
+      gradient: GRADIENTS[id % GRADIENTS.length],
+      views: 0,
+      createdAt: now,
+      updatedAt: now,
+      hidden: false,
+      deleted: false,
+      reviewed: true,
+    };
+    await saveSupabaseBook(book, true);
+  }
 }
 
 /** Убираем книги прошлой версии каталога, загруженные не на русском (без пометки lang: "ru") */
 async function purgeNonRussian() {
-  // старые копии «ручных» книг (id 1–42 без владельца) не должны перекрывать книги каталога
-  await withLock("catalog-file", async () => {
-    const users = await readJson<{ id: number | string; ownerId?: string }[]>(USER_FILE, []);
-    const kept = users.filter((u) => !(Number(u.id) >= 1 && Number(u.id) <= 42 && !u.ownerId));
-    if (kept.length !== users.length) await writeJson(USER_FILE, kept);
+  // Старые копии без lang/schema и без обложки помечаем удалёнными в Supabase
+  const list = (await readSupabaseBooks()).filter(isCatalogBook);
+  const bad = list.filter((b) => {
+    const lang = (b as CatalogBook).lang;
+    const schema = (b as CatalogBook).schema;
+    // если полей нет (строка из БД без lang/schema) — не трогаем; чистим только явно «чужие»
+    if (lang != null && lang !== "ru") return true;
+    if (schema != null && schema !== SCHEMA) return true;
+    if (!b.coverUrl && (b as CatalogBook).googleId) return true;
+    return false;
   });
-  await withLock("catalog-file", async () => {
-    const list = await readJson<CatalogBook[]>(CATALOG_FILE, []);
-    const bad = list.filter((b) => b.lang !== "ru" || b.schema !== SCHEMA || !b.coverUrl);
-    if (bad.length === 0) return;
-    await writeJson(CATALOG_FILE, list.filter((b) => !bad.includes(b)));
-    // копии этих книг в user-books.json (счётчик просмотров и т.п.) тоже убираем
-    const ids = new Set(bad.map((b) => String(b.id)));
-    const users = await readJson<{ id: number | string; googleId?: string; ownerId?: string }[]>(USER_FILE, []);
-    const kept = users.filter((u) => !(ids.has(String(u.id)) && u.googleId && !u.ownerId));
-    if (kept.length !== users.length) await writeJson(USER_FILE, kept);
-  });
+  for (const b of bad) {
+    await saveSupabaseBook({ id: Number(b.id), deleted: true, updatedAt: new Date().toISOString() }, false);
+  }
 }
 
 /**
@@ -372,35 +385,29 @@ async function purgeNonRussian() {
  * иначе — с меньшим id. Копии удалённых книг в user-books.json тоже убираются.
  */
 async function dedupeCatalog() {
-  await withLock("catalog-file", async () => {
-    const list = await readJson<CatalogBook[]>(CATALOG_FILE, []);
-    if (list.length < 2) return;
+  const list = (await readSupabaseBooks()).filter((b) => isCatalogBook(b) && !b.deleted);
+  if (list.length < 2) return;
 
-    const used = new Set<number>(await referencedBookIds());
+  const used = new Set<number>(await referencedBookIds());
 
-    const priority = [...list].sort(
-      (a, b) => Number(used.has(Number(b.id))) - Number(used.has(Number(a.id))) || Number(a.id) - Number(b.id),
-    );
-    const taken = new Set<string>();
-    const drop = new Set<CatalogBook>();
-    for (const b of priority) {
-      const keys = [
-        b.googleId ? `g:${b.googleId}` : "",
-        b.isbn ? `i:${isbnKey(b.isbn)}` : "",
-        b.title && b.author ? `t:${keyOf(b.title, b.author)}` : "",
-        b.title && b.author && workKey(b.title, b.author, b.category) ? `w:${workKey(b.title, b.author, b.category)}` : "",
-      ].filter(Boolean);
-      if (keys.some((k) => taken.has(k))) drop.add(b);
-      else keys.forEach((k) => taken.add(k));
-    }
-    if (drop.size === 0) return;
-
-    await writeJson(CATALOG_FILE, list.filter((b) => !drop.has(b)));
-    const ids = new Set([...drop].map((b) => String(b.id)));
-    const users = await readJson<{ id: number | string; googleId?: string; ownerId?: string }[]>(USER_FILE, []);
-    const kept = users.filter((u) => !(ids.has(String(u.id)) && u.googleId && !u.ownerId));
-    if (kept.length !== users.length) await writeJson(USER_FILE, kept);
-  });
+  const priority = [...list].sort(
+    (a, b) => Number(used.has(Number(b.id))) - Number(used.has(Number(a.id))) || Number(a.id) - Number(b.id),
+  );
+  const taken = new Set<string>();
+  const drop: typeof list = [];
+  for (const b of priority) {
+    const keys = [
+      b.googleId ? `g:${b.googleId}` : "",
+      b.isbn ? `i:${isbnKey(b.isbn)}` : "",
+      b.title && b.author ? `t:${keyOf(b.title, b.author)}` : "",
+      b.title && b.author && workKey(b.title, b.author, b.category) ? `w:${workKey(b.title, b.author, b.category)}` : "",
+    ].filter(Boolean);
+    if (keys.some((k) => taken.has(k))) drop.push(b);
+    else keys.forEach((k) => taken.add(k));
+  }
+  for (const b of drop) {
+    await saveSupabaseBook({ id: Number(b.id), deleted: true, updatedAt: new Date().toISOString() }, false);
+  }
 }
 
 type G0 = { __catalogMaintained?: boolean; __catalogTopUpAt?: number };
@@ -417,7 +424,8 @@ async function maintainOnce() {
 async function run() {
   await maintainOnce();
 
-  const existing = await readJsonShared<CatalogBook[]>(CATALOG_FILE, []);
+  const allBooks = await readSupabaseBooks();
+  const existing = allBooks.filter((b) => isCatalogBook(b) && !b.deleted);
   const cats = Object.keys(catalogPlan) as Category[];
   const missing = cats
     .map((cat) => ({ cat, need: CATEGORY_TARGET[cat] - existing.filter((b) => b.category === cat).length }))
@@ -429,12 +437,8 @@ async function run() {
   }
   g0.__catalogTopUpAt = Date.now();
 
-  const userBooks = await readJson<
-    { id: number | string; title?: string; author?: string; isbn?: string; googleId?: string; category?: string }[]
-  >(USER_FILE, []);
-
   const seen: Seen = { ids: new Set(), isbns: new Set(), titles: new Set(), works: new Set() };
-  for (const b of [...existing, ...userBooks]) {
+  for (const b of allBooks) {
     if (b.googleId) seen.ids.add(b.googleId);
     if (b.isbn) seen.isbns.add(isbnKey(b.isbn));
     if (b.title && b.author) {
@@ -454,7 +458,8 @@ async function run() {
 
 /** true, если каталог пуст (первый запуск): только тогда запрос каталога имеет смысл подождать загрузку. */
 export async function catalogIsEmpty(): Promise<boolean> {
-  return (await readJsonShared<unknown[]>(CATALOG_FILE, [])).length === 0;
+  const books = await readSupabaseBooks();
+  return books.filter((b) => isCatalogBook(b) && !b.deleted).length === 0;
 }
 
 type G = { __catalogJob?: Promise<void>; __catalogLast?: number };

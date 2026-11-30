@@ -2,7 +2,9 @@ import { promises as fs } from "fs";
 import path from "path";
 import type { Book, Status } from "@/data/books";
 import { categoryLabels, categoryLabelsSingular, normalizeCategory, normalizeGenreList, parseCategory, sameGenre, type Category } from "./categories";
-import { readJson, uid, withLock } from "./db";
+import { uid } from "./db";
+import { listReports } from "./reports-store";
+import { readLog } from "./moderation";
 import { MAX_GENRES, bookState } from "./moderation-shared";
 import { genresOf } from "./genres";
 import { getBookStates, referencedBookIds } from "./bookings";
@@ -252,7 +254,7 @@ export type CreateBookInput = {
 };
 
 export function createBook(input: CreateBookInput): Promise<ServerBook> {
-  return withLock("catalog-file", () => withLock("user-books", () => createBookUnlocked(input)));
+  return createBookUnlocked(input);
 }
 
 async function maxReferencedBookNumber(): Promise<number> {
@@ -261,14 +263,14 @@ async function maxReferencedBookNumber(): Promise<number> {
     const n = Number(v);
     if (Number.isFinite(n) && n > max) max = n;
   };
-  type Ref = { bookId?: unknown; targetType?: string; targetId?: unknown };
-  // брони, транзакции и отзывы — из Supabase
+  // брони, транзакции, отзывы, жалобы и лог модерации — из Supabase
   for (const n of await referencedBookIds()) bump(n);
-  for (const file of ["moderation-log.json", "reports.json"]) {
-    for (const r of await readJson<Ref[]>(file, [])) {
-      bump(r.bookId);
-      if (r.targetType === "book") bump(r.targetId);
-    }
+  for (const r of await listReports()) {
+    if (r.targetType === "book") bump(r.targetId);
+    if ((r as { bookId?: unknown }).bookId != null) bump((r as { bookId?: unknown }).bookId);
+  }
+  for (const e of await readLog()) {
+    bump(e.bookId);
   }
   return max;
 }
@@ -330,7 +332,7 @@ export function patchBook(
   id: string,
   patch: Partial<ServerBook>,
 ): Promise<ServerBook | undefined> {
-  return withLock("user-books", () => patchBookUnlocked(id, patch));
+  return patchBookUnlocked(id, patch);
 }
 
 async function patchBookUnlocked(
