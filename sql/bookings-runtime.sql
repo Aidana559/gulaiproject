@@ -1,11 +1,6 @@
--- Бронирования, выдача/возврат, продление, демо-транзакции.
--- Запускать в Supabase SQL Editor после миграции данных (scripts/migrate-bookings.mjs --apply).
--- Скрипт идемпотентен: его можно запускать повторно.
+
 begin;
 
--- ───────────────────────── 1. Журнал операций ─────────────────────────
--- Дописывается только в RPC-функциях ниже. Внешнего ключа на bookings нет намеренно:
--- история должна жить, даже если бронь или книга исчезнут.
 create table if not exists public.booking_events (
   id bigint generated always as identity primary key,
   booking_id text not null,
@@ -13,7 +8,7 @@ create table if not exists public.booking_events (
   actor_id text,
   actor_name text,
   actor_role text,
-  action text not null,           -- create | cancel | issue | return | extend | hide
+  action text not null,           
   from_status text,
   to_status text,
   due_date date,
@@ -23,14 +18,10 @@ create index if not exists booking_events_booking_idx on public.booking_events (
 create index if not exists booking_events_book_idx on public.booking_events (book_id, created_at);
 revoke all on public.booking_events from public, anon, authenticated;
 
--- ───────────────────── 2. Защита от двойного бронирования ─────────────────────
--- На уровне БД: у одной книги не может быть двух активных броней (reserved / borrowed).
--- Если индекс не создаётся — в bookings уже есть дубликаты активных броней одной книги.
 create unique index if not exists bookings_one_active_per_book
   on public.bookings ((coalesce(legacy_book_id, book_id)))
   where status in ('reserved', 'borrowed');
 
--- ───────────── 3. Исторические брони без книги удалять нельзя ─────────────
 create or replace function public.kitapta_protect_orphan_bookings() returns trigger
 language plpgsql set search_path = public as $$
 begin
@@ -44,7 +35,6 @@ drop trigger if exists kitapta_protect_orphan_bookings on public.bookings;
 create trigger kitapta_protect_orphan_bookings before delete on public.bookings
   for each row execute function public.kitapta_protect_orphan_bookings();
 
--- ───────────── 4. Статус книги = функция от броней и демо-транзакций ─────────────
 create or replace function public.kitapta_sync_book_status(p_book_id text) returns text
 language plpgsql security invoker set search_path = public as $$
 declare v text;
@@ -59,13 +49,11 @@ begin
   else
     v := 'available';
   end if;
-  -- литерал, а не переменная: работает и для text, и для enum-колонки
   execute format('update public.books set status = %L where id = %L and status is distinct from %L', v, p_book_id, v);
   return v;
 end;
 $$;
 
--- ───────────────────────── 5. Создание брони ─────────────────────────
 create or replace function public.kitapta_booking_create(
   p_user_id text, p_user_name text, p_book_id text, p_title text, p_author text, p_loan_days int default 14
 ) returns jsonb
@@ -76,7 +64,6 @@ declare
   v_id text := gen_random_uuid()::text;
   r record;
 begin
-  -- сериализуем все операции с одной книгой
   perform pg_advisory_xact_lock(hashtextextended('book:' || p_book_id, 719203));
 
   select id, owner_id, legacy_owner_id, deleted into v_book from books where id = p_book_id;
@@ -106,10 +93,6 @@ begin
 end;
 $$;
 
--- ───────────── 6. Отмена / выдача / возврат / продление ─────────────
--- Права (кто владелец книги) проверяет приложение и передаёт p_is_manager.
--- Допустимость перехода из текущего статуса проверяется здесь, под блокировкой строки.
--- Возвращает обновлённую бронь или null, если действие недопустимо / брони нет.
 create or replace function public.kitapta_booking_apply(
   p_id text, p_action text, p_actor_id text, p_actor_name text, p_actor_role text,
   p_is_manager boolean, p_loan_days int default 14, p_extend_days int default 7
@@ -155,8 +138,6 @@ begin
 end;
 $$;
 
--- ───────────── 7. «Удаление» отменённой брони читателем ─────────────
--- Бронь физически не удаляется (история): ставится флаг hidden_by_borrower.
 create or replace function public.kitapta_booking_hide(p_id text, p_user_id text) returns boolean
 language plpgsql security invoker set search_path = public as $$
 declare b record;
@@ -171,9 +152,6 @@ begin
 end;
 $$;
 
--- ───────────── 8. Демо-транзакции (страница «Транзакции») ─────────────
--- p_items — полный список клиента, p_removed — id, которые клиент удалил.
--- Записи не удаляются: удалённые получают status='cancelled' и legacy_data.removed=true.
 create or replace function public.kitapta_transactions_sync(p_items jsonb, p_removed text[] default '{}')
 returns jsonb
 language plpgsql security invoker set search_path = public as $$
@@ -190,7 +168,6 @@ begin
     v_id := it->>'id';
     v_book := it->>'bookId';
     v_status := case it->>'status' when 'confirmed' then 'reserved' else it->>'status' end;
-    -- без книги в каталоге строку не сохраняем: её всё равно нельзя показать
     if v_id is null or not exists (select 1 from books where id = v_book) then
       skipped := skipped + 1;
       continue;
@@ -231,5 +208,5 @@ grant execute on function public.kitapta_booking_create(text, text, text, text, 
 grant execute on function public.kitapta_booking_apply(text, text, text, text, text, boolean, int, int) to service_role;
 grant execute on function public.kitapta_booking_hide(text, text) to service_role;
 grant execute on function public.kitapta_transactions_sync(jsonb, text[]) to service_role;
-
+GRANT SELECT, INSERT ON TABLE public.booking_events TO service_role;
 commit;
