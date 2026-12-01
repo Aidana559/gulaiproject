@@ -1,12 +1,3 @@
--- Авторы: поиск/создание, привязка к книгам, кэш, ручное редактирование, варианты имён.
--- Схема данных (по scripts/migrate-authors.mjs):
---   authors(id = нормализованный ключ имени, name, description, biography, photo_url, born, died,
---           birthplace, source_url, updated_at, legacy_data)
---   author_cache(key, status, info, version, fetched_at)     — то, что нашли в Wikipedia/OpenLibrary
---   author_aliases(id, author_id, alias)                     — варианты имени
---   book_authors(book_id, author_id)
--- Ручные правки администратора хранятся в authors.legacy_data->'manual' и всегда сильнее кэша;
--- итоговый профиль (кэш + ручные правки) дублируется в колонки authors.*.
 begin;
 
 create or replace function public.kitapta_author_key(p text) returns text
@@ -14,14 +5,11 @@ language sql immutable as $$
   select regexp_replace(replace(lower(btrim(coalesce(p, ''))), 'ё', 'е'), '\s+', ' ', 'g')
 $$;
 
--- legacy_data->'manual' бывает JSON null (так записала миграция) — приводим к объекту.
 create or replace function public.kitapta_author_manual(p_legacy jsonb) returns jsonb
 language sql immutable as $$
   select case when jsonb_typeof(p_legacy -> 'manual') = 'object' then p_legacy -> 'manual' else '{}'::jsonb end
 $$;
 
--- «А, Б и В» -> {А,Б,В}; «Фамилия, Имя» (две части по одному слову) остаётся одним автором.
--- Повторяет splitAuthors() из lib/author-info.ts.
 create or replace function public.kitapta_split_authors(p text) returns text[]
 language plpgsql immutable as $$
 declare parts text[];
@@ -42,8 +30,6 @@ begin
 end;
 $$;
 
--- Находит автора по имени: id = ключ → вариант имени → имя в карточке → прежний runtime-id.
--- p_create = true: если не нашли — создаёт запись (id = ключ) и вариант имени.
 create or replace function public.kitapta_resolve_author(p_name text, p_create boolean default true) returns text
 language plpgsql security invoker set search_path = public as $$
 declare
@@ -68,8 +54,6 @@ begin
   return v_id;
 end;
 $$;
-
--- Привязка книги к авторам (поле books.author может содержать нескольких).
 create or replace function public.kitapta_link_book_authors(p_book_id text, p_author text) returns void
 language plpgsql security invoker set search_path = public as $$
 declare n text; aid text;
@@ -83,9 +67,6 @@ begin
   end loop;
 end;
 $$;
-
--- Разовое восстановление связей для книг, у которых их нет. Ничего не удаляет.
--- Запуск вручную:  select public.kitapta_backfill_book_authors();
 create or replace function public.kitapta_backfill_book_authors() returns integer
 language plpgsql security invoker set search_path = public as $$
 declare b record; n integer := 0;
@@ -101,7 +82,6 @@ begin
 end;
 $$;
 
--- Итоговый профиль = ручные правки поверх кэша.
 create or replace function public.kitapta_author_apply(p_author_id text, p_key text) returns void
 language plpgsql security invoker set search_path = public as $$
 declare m jsonb; i jsonb;
@@ -123,8 +103,6 @@ begin
   where id = p_author_id;
 end;
 $$;
-
--- Всё об авторе одним вызовом: карточка, ручные правки, кэш, варианты имён.
 create or replace function public.kitapta_author_get(p_name text) returns jsonb
 language plpgsql stable security invoker set search_path = public as $$
 declare
@@ -153,8 +131,6 @@ begin
   );
 end;
 $$;
-
--- Все авторы для админ-панели: карточка + ручные правки + кэш + варианты имён.
 create or replace function public.kitapta_author_records() returns jsonb
 language sql stable security invoker set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -169,8 +145,6 @@ language sql stable security invoker set search_path = public as $$
   )), '[]'::jsonb)
   from authors a
 $$;
-
--- Запись результата поиска во внешних источниках (кэш). Старый info не затирается, если новый пустой.
 create or replace function public.kitapta_author_cache_save(
   p_key text, p_status text, p_info jsonb, p_version int, p_fetched_at timestamptz
 ) returns void
@@ -196,7 +170,6 @@ begin
 end;
 $$;
 
--- Ручное редактирование (только админ — проверяется в API). Пустое значение очищает поле.
 create or replace function public.kitapta_author_save(p_name text, p_manual jsonb, p_aliases text[]) returns void
 language plpgsql security invoker set search_path = public as $$
 declare
