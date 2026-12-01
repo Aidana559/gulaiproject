@@ -1,5 +1,31 @@
 [
   {
+    "id": 44,
+    "title": "20 топиков по английскому языку для старшеклассников. Методическое пособие",
+    "author": "Фиалка Султангирова",
+    "category": "guide",
+    "genre": "Языки",
+    "genres": [
+      "Языки"
+    ],
+    "status": "available",
+    "owner": "Библиотека",
+    "city": "—",
+    "year": 2024,
+    "pages": 56,
+    "description": "Данное пособие содержит 20 топиков для старшеклассников, заинтересованных в изучении английского языка. Пособие поможет выпускникам в подготовке к экзаменам и олимпиадам.",
+    "isbn": "9785046168150",
+    "googleId": "aCz-EAAAQBAJ",
+    "lang": "ru",
+    "schema": 2,
+    "coverUrl": "https://books.google.com/books/content?id=aCz-EAAAQBAJ&printsec=frontcover&img=1&zoom=1&source=gbs_api",
+    "gradient": "from-amber-400 to-orange-600",
+    "views": 2,
+    "createdAt": "2026-11-09T23:06:58.862Z",
+    "hidden": false,
+    "deleted": false
+  },
+  {
     "id": 2018,
     "title": "Евгений Онегин: Роман в стихах",
     "author": "Александр Сергеевич Пушкин",
@@ -43,7 +69,7 @@
     "ownerId": "5a5ca32f-3441-46c5-864c-8e85858e2674",
     "gradient": "from-amber-400 to-orange-600",
     "coverUrl": "https://books.google.com/books/content?id=4doiEAAAQBAJ&printsec=frontcover&img=1&zoom=1&edge=curl&source=gbs_api",
-    "views": 4,
+    "views": 6,
     "createdAt": "2026-11-24T12:19:49.948Z",
     "updatedAt": "2026-11-24T12:19:49.948Z",
     "hidden": false,
