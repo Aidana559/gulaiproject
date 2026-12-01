@@ -14,18 +14,6 @@ import {
   type Party,
 } from "./chatCore";
 
-/**
- * Чаты на Supabase (таблицы conversations / conversation_members / messages, см. sql/chats-runtime.sql).
- *
- * Правила доступа проверяются ЗДЕСЬ, на сервере, при каждом запросе:
- *  - пользователь определяется по подписанной cookie сессии (getActor), а не по данным из запроса;
- *  - чатами пользуются только роли `user` (checkChatAccess — те же правила, что и на клиенте);
- *  - читать и менять диалог может только его участник (строка в conversation_members);
- *    чужой и несуществующий диалог неразличимы: в обоих случаях 404;
- *  - писать можно только если собеседник существует, не заблокирован и тоже `user`.
- * Ключ Supabase (SUPABASE_SECRET_KEY) есть только на сервере, а доступ anon/authenticated к таблицам закрыт.
- */
-
 type Row = Record<string, any>;
 
 export class ChatError extends Error {
@@ -46,7 +34,6 @@ export function chatErrorResponse(e: unknown) {
 
 export type ChatUser = { id: string; name: string };
 
-/** Вошедший пользователь с ролью `user`. admin и moderator получают 403, гость — 401. */
 export async function requireChatActor(): Promise<ChatUser> {
   const actor = await getActor();
   if (!actor) throw new ChatError(401, "Нужна авторизация");
