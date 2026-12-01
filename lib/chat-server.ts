@@ -404,3 +404,25 @@ export async function importLocalChats(me: ChatUser, chats: unknown): Promise<{ 
   }
   return { imported, skippedChats };
 }
+
+export async function readTyping(me: ChatUser, key: unknown): Promise<boolean> {
+  const conv = await loadConv(me.id, key);
+  const { data, error } = await supabase.from("conversation_members")
+    .select("user_id").eq("conversation_id", conv.id).neq("user_id", me.id)
+    .gt("typing_until", new Date().toISOString()).limit(1);
+  if (error) throw fail(error);
+  return Boolean(data?.length);
+}
+
+export async function writeTyping(me: ChatUser, key: unknown, typing: boolean): Promise<void> {
+  const conv = await loadConv(me.id, key);
+  if (typing) {
+    const peer = conv.members.find((m) => m.user_id !== me.id);
+    if (!peer) throw notFound();
+    await requirePeer(me, peer.user_id);
+  }
+  const { error } = await supabase.from("conversation_members")
+    .update({ typing_until: typing ? new Date(Date.now() + 3000).toISOString() : null })
+    .eq("conversation_id", conv.id).eq("user_id", me.id);
+  if (error) throw fail(error);
+}

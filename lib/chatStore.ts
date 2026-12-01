@@ -53,6 +53,12 @@ const POLL_MS = 1_500;
 
 export type Me = { id: string; name: string };
 
+// ---------- сессия чата ----------
+/**
+ * Кто сейчас пользуется чатами, определяется ТОЛЬКО по серверной сессии
+ * (/api/auth/me, подписанная cookie) и справочнику /api/chat/directory.
+ * Ни одна операция ниже не принимает id или роль пользователя в аргументах.
+ */
 export type ChatSession = {
   status: "loading" | "anon" | "denied" | "ok";
   me: Me | null;

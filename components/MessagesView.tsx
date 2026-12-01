@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FiArrowLeft, FiBook, FiCheck, FiMessageCircle, FiMoreVertical, FiSearch, FiSend, FiTrash2, FiX } from "react-icons/fi";
+import { useChatTyping } from "@/lib/useChatTyping";
 import Avatar from "@/components/Avatar";
 import { Button, LinkButton } from "@/components/Button";
 import { useAuth } from "@/components/AuthProvider";
@@ -453,6 +454,7 @@ function BookRefCard({ m, mine }: { m: BookRefMessage; mine: boolean }) {
 
 function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; onBack: () => void }) {
   const [text, setText] = useState("");
+  const typing = useChatTyping(conv.id);
   const [sendError, setSendError] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const otherP = otherOf(conv, meId);
@@ -481,6 +483,7 @@ function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; on
     if (!text.trim()) return;
     try {
       sendMessage(conv.id, text);
+      typing.stop();
       setText("");
       setSendError("");
     } catch (e) {
@@ -504,6 +507,7 @@ function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; on
           <Avatar name={other} src={avatarOf(otherP.id)} className="size-10 shrink-0 text-base" />
           <div className="min-w-0">
             <p className="truncate font-semibold text-stone-900">{other}</p>
+            {typing.typing && <p role="status" className="text-xs text-[#77784e]">печатает…</p>}
           </div>
         </UserLink>
       </header>
@@ -542,6 +546,11 @@ function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; on
             </div>
           );
         })}
+        {typing.typing && (
+          <div aria-hidden="true" className="flex w-fit gap-1 rounded-2xl bg-white px-4 py-3 ring-1 ring-stone-200">
+            {[0, 150, 300].map((delay) => <span key={delay} className="size-2 animate-bounce rounded-full bg-[#85865b] motion-reduce:animate-none" style={{ animationDelay: `${delay}ms` }} />)}
+          </div>
+        )}
         <div ref={endRef} />
       </div>
 
@@ -549,7 +558,8 @@ function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; on
         <div className="flex items-end gap-2">
           <textarea
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { setText(e.target.value); typing.change(e.target.value); }}
+            onBlur={typing.stop}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -570,7 +580,7 @@ function ChatPane({ conv, meId, onBack }: { conv: Conversation; meId: string; on
           <p role="alert" className="mt-2 text-xs text-rose-600">{sendError}</p>
         )}
         <p className="mt-2 text-[11px] text-stone-400">
-          Сообщения хранятся только в этом браузере.
+          Сообщения доступны участникам переписки.
         </p>
       </div>
     </>
