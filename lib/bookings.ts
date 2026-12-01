@@ -266,7 +266,10 @@ export async function readDemoState(activeOnly = false): Promise<DemoTx[]> {
     activeOnly ? (q) => q.in("status", ACTIVE_DEMO) : undefined,
   );
   return rows
-    .filter((r) => r.legacy_data?.removed !== true)
+    .filter((r) =>
+  r.legacy_data?.removed !== true &&
+  Number.isSafeInteger(Number(r.id))
+)
     .map((r) => ({
       id: Number(r.id),
       bookId: Number(r.legacy_book_id ?? r.book_id),
