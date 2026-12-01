@@ -11,7 +11,6 @@ import {
   patchBook,
   saveCoverFile,
 } from "@/lib/books-store";
-import { deleteBookReviews } from "@/lib/reviews-store";
 import {
   bad,
   forbidden,
@@ -93,7 +92,7 @@ export async function GET(req: Request, { params }: Ctx) {
   if (!book || book.deleted) {
     return NextResponse.json({ error: "Не найдено" }, { status: 404 });
   }
-  // Скрытые и ещё не одобренные (pending) — только владельцу и staff
+
   if (isHiddenNow(book) || isPendingReview(book)) {
     if (!actor || (!isStaff(actor) && !isOwner(book, actor))) {
       return NextResponse.json({ error: "Не найдено" }, { status: 404 });
@@ -117,13 +116,13 @@ export async function PATCH(req: Request, { params }: Ctx) {
   if (!book) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
   const staff = isStaff(actor);
   if (!isOwner(book, actor) && !staff) return forbidden();
-  // удалённую книгу можно только восстановить, и только администрации
+
   if (book.deleted && !staff) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
 
   try {
     const contentType = req.headers.get("content-type") ?? "";
     const patch: Record<string, unknown> = {};
-    // действия администрации — отдельно от обычной правки полей
+
     const mod: {
       hidden?: boolean;
       hiddenUntil?: unknown;
@@ -141,7 +140,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
           patch[k] = typeof v === "string" ? v.trim().slice(0, 2000) : v;
         }
       }
-      // жанры: несколько значений genres (+ признак, что список отправлен, даже если он пуст)
+
       if (fd.has("genresPresent") || fd.has("genres")) {
         patch.genres = normalizeGenres(fd.getAll("genres").map(String));
       } else if (fd.has("genre")) {
@@ -159,8 +158,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
     } else {
       const body = await req.json();
 
-      // Скрыть / опубликовать снова: только роль user и только владелец. Отдельная операция —
-      // она меняет лишь видимость (ownerHidden) и не трогает решения модерации.
       if ("ownerHidden" in body) {
         const access = checkListingAccess(actor, book);
         if (!access.ok) {
@@ -193,7 +190,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
       if ("restore" in body) mod.restore = asBool(body.restore);
       mod.hiddenUntil = body.hiddenUntil;
       mod.hideDays = body.hideDays;
-      // moderationNote — прежнее имя поля причины (очередь модератора)
+
       const rawReason = body.reason ?? body.moderationNote;
       if (rawReason != null) mod.reason = String(rawReason).trim().slice(0, REASON_MAX);
       if ("coverUrl" in body) patch.coverUrl = body.coverUrl;
@@ -243,7 +240,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
 
     const who = toActor(actor);
 
-    // удалённая книга: единственное допустимое действие — восстановление
     if (book.deleted) {
       if (!mod.restore) return NextResponse.json({ error: "Книга удалена" }, { status: 409 });
       await restoreBook(book, who, { reason: mod.reason });
@@ -251,7 +247,6 @@ export async function PATCH(req: Request, { params }: Ctx) {
     }
     if (mod.restore) return bad("Книга не удалена");
 
-    // валидация действий администрации — до любых изменений
     let until: string | null = null;
     if (mod.hidden === true) {
       if (!mod.reason || mod.reason.length < REASON_MIN) {
@@ -294,12 +289,10 @@ export async function DELETE(req: Request, { params }: Ctx) {
 
   const book = await getBook(id, { includeHidden: true });
   if (!book) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
-  // «Моя» книга — только в роли user. Администрация удаляет через служебный путь (с причиной).
+
   const mine = isOwner(book, actor) && canManageOwnListings(actor.role);
   if (!mine && !isStaff(actor)) return forbidden();
 
-  // Автор не может удалить книгу, пока по ней есть активная бронь или выдача.
-  // Мягкое удаление сохраняет историю операций (брони в БД не трогаем).
   if (mine) {
     const state = (await getBookStates())[String(book.id)];
     if (state) {
@@ -323,11 +316,8 @@ export async function DELETE(req: Request, { params }: Ctx) {
 
   await deleteBook(book, toActor(actor), { reason });
 
-  // Автор удаляет своё объявление — вместе с отзывами; жалобы сохраняются в истории.
-  // Администрация удаляет «мягко»: отзывы и жалобы остаются, чтобы книгу можно было восстановить.
   if (mine) {
-    await deleteBookReviews(String(book.id));
-    // Жалобы не удаляем: они уходят в «Историю» (решение: книга удалена, закрыл автор объявления).
+
     await closeReportsForTarget("book", String(book.id), "book_deleted", {
       id: String(actor.id),
       name: actor.name,

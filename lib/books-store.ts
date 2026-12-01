@@ -1,8 +1,7 @@
-import { promises as fs } from "fs";
-import path from "path";
+import { randomUUID } from "node:crypto";
+import { supabase } from "./supabase-server";
 import type { Book, Status } from "@/data/books";
 import { categoryLabels, categoryLabelsSingular, normalizeCategory, normalizeGenreList, parseCategory, sameGenre, type Category } from "./categories";
-import { uid } from "./db";
 import { listReports } from "./reports-store";
 import { readLog } from "./moderation";
 import { MAX_GENRES, bookState } from "./moderation-shared";
@@ -46,8 +45,6 @@ export type ServerBook = Book & {
   deletedReason?: string;
   deletedBy?: { id: string; name: string; role: string };
 };
-
-const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
 
 const GRADIENTS = [
   "from-indigo-500 to-purple-600",
@@ -356,17 +353,39 @@ export async function incrementViews(id: string) {
 
 export async function saveCoverFile(file: File): Promise<string> {
   const allowed = ["image/jpeg", "image/png", "image/webp"];
+
   if (!allowed.includes(file.type)) {
     throw new Error("Только JPG, PNG или WebP");
   }
+
   if (file.size > 5 * 1024 * 1024) {
     throw new Error("Файл больше 5 МБ");
   }
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+
   const ext =
-    file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  const name = `${uid()}.${ext}`;
+    file.type === "image/png"
+      ? "png"
+      : file.type === "image/webp"
+        ? "webp"
+        : "jpg";
+
+  const name = `${randomUUID()}.${ext}`;
   const buf = Buffer.from(await file.arrayBuffer());
-  await fs.writeFile(path.join(UPLOAD_DIR, name), buf);
-  return `/uploads/${name}`;
+
+  const { error } = await supabase.storage
+    .from("book-covers")
+    .upload(name, buf, {
+      contentType: file.type,
+      upsert: false,
+    });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const { data } = supabase.storage
+    .from("book-covers")
+    .getPublicUrl(name);
+
+  return data.publicUrl;
 }
