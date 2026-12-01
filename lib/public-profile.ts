@@ -2,10 +2,9 @@ import type { Category } from "@/data/books";
 import type { LiveBookStatus } from "@/lib/book-live";
 import { getBookLiveStatuses } from "@/lib/bookings";
 import { getAllBooks, genresOf } from "@/lib/books-store";
-import { readJson } from "@/lib/db";
 import { bookState } from "@/lib/moderation-shared";
 import { hasPublicProfile } from "@/lib/profile-access";
-import type { Review } from "@/lib/types";
+import { reviewSummary } from "@/lib/reviews-store";
 import { findUserById } from "@/lib/users-store";
 
 
@@ -50,11 +49,7 @@ export async function getPublicProfile(id: string, staff = false): Promise<Publi
       status: live[String(b.id)] ?? "available",
     }));
 
-  const ratings = (await readJson<Review[]>("reviews.json", [])).filter(
-    (r) => r.targetType === "user" && r.targetId === uid,
-  );
-  const count = ratings.length;
-  const average = count ? ratings.reduce((s, r) => s + r.rating, 0) / count : 0;
+  const { average, count } = await reviewSummary("user", uid);
 
   return { user: { id: uid, name: target.name, avatar: target.avatar ?? null, bio: target.bio ?? "", createdAt: target.createdAt }, rating: { average, count }, books };
 }

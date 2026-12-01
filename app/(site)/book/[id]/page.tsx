@@ -28,8 +28,7 @@ import BookTabs from "@/components/BookTabs";
 import AuthorBooks from "@/components/AuthorBooks";
 import AuthorInfoCard from "@/components/AuthorInfoCard";
 import { getBookBorrowers } from "@/lib/bookings";
-import { readJson } from "@/lib/db";
-import type { Review } from "@/lib/types";
+import { reviewSummary } from "@/lib/reviews-store";
 import { FiArrowLeft } from "react-icons/fi";
 import { getSessionUser } from "@/lib/auth";
 import { isOwner, isStaff } from "@/lib/server-auth";
@@ -62,9 +61,7 @@ export default async function BookPage({ params }: { params: Promise<{ id: strin
   const similar = similarRes.books.filter((b) => String(b.id) !== String(book.id)).slice(0, 4);
 
   const borrowers = await getBookBorrowers(Number(book.id));
-  const reviewsCount = (await readJson<Review[]>("reviews.json", [])).filter(
-    (r) => r.targetType === "book" && r.targetId === String(book.id),
-  ).length;
+  const reviewsCount = (await reviewSummary("book", String(book.id))).count;
 
   const genreList =
     book.genres && book.genres.length > 0

@@ -1,30 +1,25 @@
 import { NextResponse } from "next/server";
 import { getBook } from "@/lib/books-store";
-import { readJson, uid, writeJson, withLock } from "@/lib/db";
+import { listReviews, removeReview, reviewSummary, saveReview } from "@/lib/reviews-store";
 import {
   bad, forbidden, getActor, isOwner, isStaff, unauthorized,
 } from "@/lib/server-auth";
-import type { Review } from "@/lib/types";
-
-const FILE = "reviews.json";
 
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const type = sp.get("targetType");
   const id = sp.get("targetId");
-  const all = await readJson<Review[]>(FILE, []);
-  const reviews = all
-    .filter((r) => r.targetType === type && r.targetId === id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const count = reviews.length;
-  const average = count ? reviews.reduce((s, r) => s + r.rating, 0) / count : 0;
+  if ((type !== "book" && type !== "user") || !id) return NextResponse.json({ reviews: [], average: 0, count: 0 });
+  const [reviews, { average, count }] = await Promise.all([listReviews(type, id), reviewSummary(type, id)]);
   return NextResponse.json({ reviews, average, count });
 }
 
 export async function POST(req: Request) {
   const actor = await getActor(req);
   if (!actor) return unauthorized();
-  const { targetType, targetId, rating, text } = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body) return bad("Неверные данные");
+  const { targetType, targetId, rating, text } = body;
 
   if (targetType !== "book" && targetType !== "user") return bad("Неверный тип");
   const r = Number(rating);
@@ -42,37 +37,25 @@ export async function POST(req: Request) {
     if (!clean) return bad("Напишите текст отзыва");
   }
 
-  return withLock("reviews", async () => {
-  const all = await readJson<Review[]>(FILE, []);
-  const existing = all.find(
-    (x) => x.targetType === targetType && x.targetId === tid && x.authorId === String(actor.id)
-  );
-  if (existing) {
-    existing.rating = r;
-    existing.text = clean;
-    existing.createdAt = new Date().toISOString();
-  } else {
-    all.push({
-      id: uid(all), targetType, targetId: tid,
-      authorId: String(actor.id), authorName: actor.name,
-      rating: r, text: clean, createdAt: new Date().toISOString(),
+  // Повторный отзыв того же автора на тот же объект обновляет прежний (уникальный индекс + upsert в БД)
+  try {
+    await saveReview({
+      targetType, targetId: tid, authorId: String(actor.id), authorName: actor.name, rating: r, text: clean,
     });
+  } catch (e) {
+    return bad(e instanceof Error ? e.message : "Не удалось сохранить отзыв");
   }
-  await writeJson(FILE, all);
   return NextResponse.json({ ok: true });
-  });
 }
 
 export async function DELETE(req: Request) {
   const actor = await getActor(req);
   if (!actor) return unauthorized();
   const id = new URL(req.url).searchParams.get("id");
-  return withLock("reviews", async () => {
-  const all = await readJson<Review[]>(FILE, []);
-  const rev = all.find((r) => r.id === id);
-  if (!rev) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
-  if (rev.authorId !== String(actor.id) && !isStaff(actor)) return forbidden();
-  await writeJson(FILE, all.filter((r) => r.id !== id));
+  if (!id) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
+  // удалить может автор отзыва или персонал (проверка внутри БД-функции)
+  const result = await removeReview(id, String(actor.id), isStaff(actor));
+  if (result === "not_found") return NextResponse.json({ error: "Не найдено" }, { status: 404 });
+  if (result === "forbidden") return forbidden();
   return NextResponse.json({ ok: true });
-  });
 }

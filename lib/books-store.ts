@@ -1,11 +1,13 @@
-import { promises as fs } from "fs";
-import path from "path";
+import { randomUUID } from "node:crypto";
+import { supabase } from "./supabase-server";
 import type { Book, Status } from "@/data/books";
 import { categoryLabels, categoryLabelsSingular, normalizeCategory, normalizeGenreList, parseCategory, sameGenre, type Category } from "./categories";
-import { readJson, readJsonShared, writeJson, uid, withLock } from "./db";
+import { listReports } from "./reports-store";
+import { readLog } from "./moderation";
 import { MAX_GENRES, bookState } from "./moderation-shared";
 import { genresOf } from "./genres";
-import { getBookStates } from "./bookings";
+import { getBookStates, referencedBookIds } from "./bookings";
+import { readSupabaseBooks, saveSupabaseBook, incrementSupabaseViews } from "./supabase-books";
 import { getTaxonomy } from "./taxonomy-store";
 const RU = new Intl.Collator("ru", {
   sensitivity: "base",
@@ -44,10 +46,6 @@ export type ServerBook = Book & {
   deletedBy?: { id: string; name: string; role: string };
 };
 
-const USER_FILE = "user-books.json";
-const CATALOG_FILE = "catalog-books.json"; // каталог, загруженный из Google Books (см. lib/catalog-loader.ts)
-const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
-
 const GRADIENTS = [
   "from-indigo-500 to-purple-600",
   "from-teal-500 to-emerald-600",
@@ -58,10 +56,6 @@ const GRADIENTS = [
   "from-cyan-500 to-teal-700",
   "from-violet-500 to-indigo-700",
 ];
-
-async function readCatalog(): Promise<ServerBook[]> {
-  return readJsonShared<ServerBook[]>(CATALOG_FILE, []);
-}
 
 export { genresOf };
 
@@ -95,36 +89,13 @@ export function isPendingReview(
     !b.reviewed;
 }
 
-async function readUserBooks(): Promise<ServerBook[]> {
-  return readJson<ServerBook[]>(USER_FILE, []);
-}
-
-async function writeUserBooks(list: ServerBook[]) {
-  await writeJson(USER_FILE, list);
-}
-
 export async function getAllBooks(
   opts: { includeHidden?: boolean; includeDeleted?: boolean } = {},
 ): Promise<ServerBook[]> {
-  const [user, catalog] = await Promise.all([
-    readJsonShared<ServerBook[]>(USER_FILE, []),
-    readCatalog(),
-    getTaxonomy(),
-  ]).then(([u, c]) => [u, c] as const);
-  const staticMapped: ServerBook[] = catalog.map((b) => ({
-    ...b,
-    ownerId: undefined,
-    views: b.views ?? 0,
-    createdAt: b.createdAt ?? "2026-01-01T00:00:00.000Z",
-  }));
-
-
-  const byId = new Map<string, ServerBook>();
-  for (const b of staticMapped) byId.set(String(b.id), b);
-  for (const b of user) byId.set(String(b.id), { ...b }); 
-
+  await getTaxonomy();
+  const books = await readSupabaseBooks();
   const now = Date.now();
-  return Array.from(byId.values()).map(canonBook).filter(
+  return books.map(canonBook).filter(
     (b) =>
       (opts.includeDeleted || !b.deleted) && (opts.includeHidden || !isHiddenNow(b, now)),
   );
@@ -191,7 +162,7 @@ export async function listBooks(query: ListQuery): Promise<ListResult> {
     list = list.filter(
       (b) =>
         (b.ownerId != null && String(b.ownerId) === String(oid)) ||
-        (!!oname && b.owner === oname),
+        (b.ownerId == null && !!oname && b.owner === oname),
     );
   }
   if (query.state && query.state !== "all") {
@@ -280,7 +251,7 @@ export type CreateBookInput = {
 };
 
 export function createBook(input: CreateBookInput): Promise<ServerBook> {
-  return withLock("catalog-file", () => withLock("user-books", () => createBookUnlocked(input)));
+  return createBookUnlocked(input);
 }
 
 async function maxReferencedBookNumber(): Promise<number> {
@@ -289,18 +260,19 @@ async function maxReferencedBookNumber(): Promise<number> {
     const n = Number(v);
     if (Number.isFinite(n) && n > max) max = n;
   };
-  type Ref = { bookId?: unknown; targetType?: string; targetId?: unknown };
-  for (const file of ["bookings.json", "moderation-log.json", "reports.json", "reviews.json", "transactions.json", "demo-tx-state.json"]) {
-    for (const r of await readJson<Ref[]>(file, [])) {
-      bump(r.bookId);
-      if (r.targetType === "book") bump(r.targetId);
-    }
+  // брони, транзакции, отзывы, жалобы и лог модерации — из Supabase
+  for (const n of await referencedBookIds()) bump(n);
+  for (const r of await listReports()) {
+    if (r.targetType === "book") bump(r.targetId);
+    if ((r as { bookId?: unknown }).bookId != null) bump((r as { bookId?: unknown }).bookId);
+  }
+  for (const e of await readLog()) {
+    bump(e.bookId);
   }
   return max;
 }
 
 async function createBookUnlocked(input: CreateBookInput): Promise<ServerBook> {
-  const user = await readUserBooks();
   const all = await getAllBooks({ includeHidden: true, includeDeleted: true });
   const referenced = await maxReferencedBookNumber();
   const maxNum = all.reduce((m, b) => {
@@ -337,9 +309,7 @@ async function createBookUnlocked(input: CreateBookInput): Promise<ServerBook> {
     reviewed: false,
   };
 
-  user.unshift(book);
-  await writeUserBooks(user);
-  return book;
+  return saveSupabaseBook(book, true);
 }
 
 function withGenres(current: ServerBook, patch: Partial<ServerBook>): Partial<ServerBook> {
@@ -359,104 +329,63 @@ export function patchBook(
   id: string,
   patch: Partial<ServerBook>,
 ): Promise<ServerBook | undefined> {
-  return withLock("user-books", () => patchBookUnlocked(id, patch));
+  return patchBookUnlocked(id, patch);
 }
 
 async function patchBookUnlocked(
   id: string,
   patch: Partial<ServerBook>,
 ): Promise<ServerBook | undefined> {
-  const user = await readUserBooks();
-  const idx = user.findIndex((b) => String(b.id) === String(id));
-
-  if (idx >= 0) {
-    user[idx] = { ...user[idx], ...withGenres(user[idx], patch), id: user[idx].id, updatedAt: new Date().toISOString() };
-    await writeUserBooks(user);
-    return user[idx];
-  }
-
-
-  const base = (await readCatalog()).find((b) => String(b.id) === String(id));
+  const base = (await readSupabaseBooks()).find((b) => String(b.id) === String(id));
   if (!base) return undefined;
-  const merged: ServerBook = {
-    ...base,
-    views: base.views ?? 0,
-    createdAt: base.createdAt ?? "2026-01-01T00:00:00.000Z",
-    ...withGenres(base, patch),
-    id: base.id,
-    updatedAt: new Date().toISOString(),
-  };
-  user.unshift(merged);
-  await writeUserBooks(user);
-  return merged;
+  const changes = withGenres(base, patch);
+  if (changes.author === base.author) delete changes.author;
+  return saveSupabaseBook({ ...changes, id: Number(base.id), updatedAt: new Date().toISOString() }, false);
 }
 
 export async function softDeleteBook(id: string) {
   return patchBook(id, { deleted: true });
 }
 
-const VIEWS_FLUSH_MS = 5000;
-const pendingViews = new Map<string, number>();
-let viewsTimer: ReturnType<typeof setTimeout> | null = null;
-
-async function flushViews() {
-  if (pendingViews.size === 0) return;
-  const batch = new Map(pendingViews);
-  pendingViews.clear();
-  try {
-    await withLock("user-books", async () => {
-      const user = await readUserBooks();
-      const catalog = await readCatalog();
-      let changed = false;
-      for (const [id, n] of batch) {
-        const idx = user.findIndex((b) => String(b.id) === id);
-        if (idx >= 0) {
-          user[idx] = { ...user[idx], views: (user[idx].views ?? 0) + n };
-          changed = true;
-          continue;
-        }
-        const base = catalog.find((b) => String(b.id) === id);
-        if (!base) continue;
-        user.unshift({
-          ...base,
-          views: (base.views ?? 0) + n,
-          createdAt: base.createdAt ?? "2026-01-01T00:00:00.000Z",
-        });
-        changed = true;
-      }
-      if (changed) await writeUserBooks(user);
-    });
-  } catch {
-    for (const [id, n] of batch) pendingViews.set(id, (pendingViews.get(id) ?? 0) + n);
-  }
-}
-
 export async function incrementViews(id: string) {
-  const key = String(id);
-  pendingViews.set(key, (pendingViews.get(key) ?? 0) + 1);
-  if (!viewsTimer) {
-    viewsTimer = setTimeout(() => {
-      viewsTimer = null;
-      void flushViews();
-    }, VIEWS_FLUSH_MS);
-    viewsTimer.unref?.();
-  }
+  await incrementSupabaseViews(id);
 }
-
 
 export async function saveCoverFile(file: File): Promise<string> {
   const allowed = ["image/jpeg", "image/png", "image/webp"];
+
   if (!allowed.includes(file.type)) {
     throw new Error("Только JPG, PNG или WebP");
   }
+
   if (file.size > 5 * 1024 * 1024) {
     throw new Error("Файл больше 5 МБ");
   }
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+
   const ext =
-    file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  const name = `${uid()}.${ext}`;
+    file.type === "image/png"
+      ? "png"
+      : file.type === "image/webp"
+        ? "webp"
+        : "jpg";
+
+  const name = `${randomUUID()}.${ext}`;
   const buf = Buffer.from(await file.arrayBuffer());
-  await fs.writeFile(path.join(UPLOAD_DIR, name), buf);
-  return `/uploads/${name}`;
+
+  const { error } = await supabase.storage
+    .from("book-covers")
+    .upload(name, buf, {
+      contentType: file.type,
+      upsert: false,
+    });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const { data } = supabase.storage
+    .from("book-covers")
+    .getPublicUrl(name);
+
+  return data.publicUrl;
 }

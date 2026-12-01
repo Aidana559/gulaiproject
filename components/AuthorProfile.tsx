@@ -125,6 +125,7 @@ export default async function AuthorProfile({
   }
 
   const years = [info.born, info.died].filter(Boolean).join(" — ");
+  const dateLabel = info.born && info.died ? "Годы жизни" : info.born ? "Дата рождения" : "Дата смерти";
 
   return (
     <section aria-label={`Справка об авторе: ${author}`} className={wrap}>
@@ -149,7 +150,7 @@ export default async function AuthorProfile({
             <dl className="mt-4 grid grid-cols-[8rem_1fr] gap-x-3 gap-y-2 text-sm">
               {years && (
                 <>
-                  <dt className="text-stone-400">Годы жизни</dt>
+                  <dt className="text-stone-400">{dateLabel}</dt>
                   <dd className="font-medium text-stone-800">{years}</dd>
                 </>
               )}

@@ -1,7 +1,6 @@
 import { books as staticBooks } from "@/data/books";
-import demoTx from "@/data/transactions.json";
 import { notify, resolveUserId } from "@/lib/notifications";
-import { readJsonShared, withLock, writeJson, uid } from "@/lib/db";
+import { supabase } from "@/lib/supabase-server";
 
 export type BookingStatus =
   | "reserved"
@@ -44,30 +43,52 @@ function plusDays(iso: string, n: number) {
   return day(d);
 }
 
-function normalize(raw: Booking & { bookId?: number }): Booking | null {
-  if (raw.bookId == null || Number.isNaN(Number(raw.bookId))) return null;
+type Row = Record<string, any>;
 
-  let status = raw.status as string;
+const PAGE = 1000;
+const d10 = (v: unknown) => (v == null ? undefined : String(v).slice(0, 10));
+const isId = (v: unknown) => Number.isSafeInteger(Number(v)) && Number(v) >= 0;
+
+/** Все строки таблицы постранично (PostgREST отдаёт не больше 1000 за запрос). */
+async function selectAll(table: string, columns: string, filter?: (q: any) => any): Promise<Row[]> {
+  const out: Row[] = [];
+  for (let from = 0; ; from += PAGE) {
+    let q: any = supabase.from(table).select(columns);
+    if (filter) q = filter(q);
+    const { data, error } = await q.order("id").range(from, from + PAGE - 1);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...(data as Row[]));
+    if ((data?.length ?? 0) < PAGE) return out;
+  }
+}
+
+/**
+ * Строка bookings -> Booking.
+ * Книга определяется по legacy_book_id: у исторических броней book_id может быть null
+ * (книги уже нет), такие записи остаются в выдаче и никогда не удаляются.
+ */
+function toBooking(row: Row): Booking | null {
+  const bookId = Number(row.legacy_book_id ?? row.book_id);
+  if (!Number.isFinite(bookId)) return null;
+  let status = String(row.status);
   if (status === "given") status = "borrowed";
   if (status === "confirmed") status = "reserved";
-  if (!["reserved", "borrowed", "returned", "cancelled"].includes(status)) {
-    status = "reserved";
-  }
-
-  const startDate = raw.startDate ?? raw.createdAt?.slice(0, 10) ?? day();
+  if (!["reserved", "borrowed", "returned", "cancelled"].includes(status)) status = "reserved";
+  const createdAt = new Date(row.created_at).toISOString();
+  const startDate = d10(row.start_date) ?? createdAt.slice(0, 10);
   return {
-    id: raw.id,
-    userId: raw.userId,
-    userName: raw.userName,
-    bookId: Number(raw.bookId),
-    bookTitle: raw.bookTitle,
-    bookAuthor: raw.bookAuthor ?? "",
+    id: String(row.id),
+    userId: String(row.user_id ?? row.legacy_user_id),
+    userName: row.user_name ?? undefined,
+    bookId,
+    bookTitle: row.book_title,
+    bookAuthor: row.book_author ?? "",
     status: status as Booking["status"],
-    createdAt: raw.createdAt ?? new Date().toISOString(),
+    createdAt,
     startDate,
-    dueDate: raw.dueDate ?? plusDays(startDate, LOAN_DAYS),
-    returnedAt: raw.returnedAt,
-    hiddenByBorrower: raw.hiddenByBorrower === true,
+    dueDate: d10(row.due_date) ?? plusDays(startDate, LOAN_DAYS),
+    returnedAt: d10(row.returned_at),
+    hiddenByBorrower: row.hidden_by_borrower === true,
   };
 }
 
@@ -76,27 +97,28 @@ function viewStatus(b: Booking): BookingStatus {
   return b.status;
 }
 
-const isActive = (b: Booking) =>
-  b.status === "reserved" || b.status === "borrowed";
-
 async function readAll(): Promise<Booking[]> {
-  try {
-    // файл читается из кэша (перечитывается только после изменения); normalize создаёт новые объекты
-    const items = await readJsonShared<unknown[]>("bookings.json", []);
-    const out: Booking[] = [];
-    for (const raw of items) {
-      const n = normalize(raw as Booking);
-      if (n) out.push(n);
-    }
-    if (out.length !== items.length) await writeAll(out);
-    return out;
-  } catch {
-    return [];
-  }
+  const rows = await selectAll("bookings", "*");
+  return rows.flatMap((r) => toBooking(r) ?? []);
 }
 
-async function writeAll(items: Booking[]) {
-  await writeJson("bookings.json", items); // сбрасывает кэш
+/** Для админ-панели: все брони (без обращения к книгам). */
+export const listAllBookings = readAll;
+
+async function getBooking(id: string): Promise<Booking | null> {
+  const { data, error } = await supabase.from("bookings").select("*").eq("id", id).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? toBooking(data) : null;
+}
+
+/** Номера книг, на которые уже ссылаются брони, транзакции и отзывы (чтобы не выдавать их id заново). */
+export async function referencedBookIds(): Promise<Set<number>> {
+  const used = new Set<number>();
+  const add = (v: unknown) => { if (v != null && isId(v)) used.add(Number(v)); };
+  for (const r of await selectAll("bookings", "id,legacy_book_id")) add(r.legacy_book_id);
+  for (const r of await selectAll("transactions", "id,legacy_book_id")) add(r.legacy_book_id);
+  for (const r of await selectAll("reviews", "id,target_id", (q) => q.eq("target_type", "book"))) add(r.target_id);
+  return used;
 }
 
 export async function resolveBookOwner(bookId: number): Promise<{
@@ -196,54 +218,69 @@ export async function listBookingsForActor(actor: {
 
     // Видят только участники брони: читатель, владелец книги, админ/модератор.
     if (!isBorrower && !isMgr) continue;
+    // «Удалённая» читателем отменённая бронь в БД остаётся (история), но участникам её не показываем
+    if (b.hiddenByBorrower && b.status === "cancelled" && actor.role !== "admin" && actor.role !== "moderator") continue;
 
     result.push({
       ...b,
       status: viewStatus(b),
       allowedActions: allowedActionsFor(b, actor, owner),
-      reliability: reliabilityFor(all, reliabilityCache, b.userId, b.userName),
+      reliability: reliabilityFor(all, [], reliabilityCache, b.userId, b.userName),
     });
   }
   return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Permanently delete only the current borrower's cancelled booking.
- * Transaction views read the same bookings.json store.
+/**
+ * «Удаление» отменённой брони читателем. Запись в БД остаётся (история операций),
+ * ставится флаг hidden_by_borrower — после этого бронь не показывается ни читателю, ни владельцу.
  */
 export async function deleteCancelledBookingForBorrower(userId: string, id: string): Promise<boolean> {
-  return withLock("bookings", async () => {
-    const all = await readAll();
-    const index = all.findIndex(
-      (b) => b.id === id && String(b.userId) === String(userId) && b.status === "cancelled",
-    );
-    if (index < 0) return false;
-    all.splice(index, 1);
-    await writeAll(all);
-    return true;
-  });
+  const { data, error } = await supabase.rpc("kitapta_booking_hide", { p_id: id, p_user_id: String(userId) });
+  if (error) throw new Error(error.message);
+  return data === true;
 }
 
 export async function isBookTaken(bookId: number) {
-  const all = await readAll();
-  if (all.some((b) => isActive(b) && b.bookId === bookId)) return true;
-  return String(bookId) in demoStates(await readDemoState());
+  const id = String(bookId);
+  if (!isId(id)) return false;
+  const active = await supabase
+    .from("bookings").select("id").in("status", ["reserved", "borrowed"])
+    .or(`legacy_book_id.eq.${id},book_id.eq.${id}`).limit(1);
+  if (active.error) throw new Error(active.error.message);
+  if ((active.data?.length ?? 0) > 0) return true;
+  return String(bookId) in demoStates(await readDemoState(true));
 }
 
 /**
- * Демо-транзакции (страница «Транзакции») хранятся на клиенте, но их копия
- * синхронизируется на сервер (data/demo-tx-state.json), чтобы каталог и «Транзакции»
- * считали одно и то же. Если копии ещё нет — берём исходный data/transactions.json.
+ * Демо-транзакции (страница «Транзакции») хранятся на клиенте, а их копия синхронизируется
+ * в таблицу transactions, чтобы каталог и «Транзакции» считали одно и то же.
+ * Строки, которые клиент удалил, остаются в таблице (status = cancelled, legacy_data.removed) и сюда не попадают.
  */
+const ACTIVE_DEMO = ["reserved", "borrowed", "overdue"];
 
-export async function readDemoState(): Promise<DemoTx[]> {
-  // копия состоит из файла data/demo-tx-state.json; нет файла — исходные данные
-  const parsed = await readJsonShared<unknown>("demo-tx-state.json", null);
-  if (Array.isArray(parsed)) return parsed as DemoTx[];
-  return demo;
+export async function readDemoState(activeOnly = false): Promise<DemoTx[]> {
+  const rows = await selectAll(
+    "transactions",
+    "id,book_id,legacy_book_id,person,status,start_date,due_date,legacy_data",
+    activeOnly ? (q) => q.in("status", ACTIVE_DEMO) : undefined,
+  );
+  return rows
+    .filter((r) => r.legacy_data?.removed !== true)
+    .map((r) => ({
+      id: Number(r.id),
+      bookId: Number(r.legacy_book_id ?? r.book_id),
+      person: String(r.person ?? ""),
+      status: String(r.status),
+      startDate: d10(r.start_date) ?? "",
+      dueDate: d10(r.due_date) ?? "",
+    }));
 }
 
-export async function writeDemoState(items: DemoTx[]) {
-  await writeJson("demo-tx-state.json", items);
+/** items — актуальный список клиента, removed — id, удалённые клиентом. Ничего физически не удаляется. */
+export async function writeDemoState(items: DemoTx[], removed: string[] = []) {
+  const { error } = await supabase.rpc("kitapta_transactions_sync", { p_items: items, p_removed: removed });
+  if (error) throw new Error(error.message);
 }
 
 function demoStates(list: DemoTx[]) {
@@ -259,38 +296,46 @@ function demoStates(list: DemoTx[]) {
 }
 
 export async function getBookStates() {
-  const all = await readAll();
-  const states: Record<string, "reserved" | "given"> = demoStates(await readDemoState());
-  for (const b of all) {
-    if (!isActive(b)) continue;
-    const key = String(b.bookId);
+  const [active, demoList] = await Promise.all([
+    selectAll("bookings", "id,book_id,legacy_book_id,status", (q) => q.in("status", ["reserved", "borrowed"])),
+    readDemoState(true),
+  ]);
+  const states: Record<string, "reserved" | "given"> = demoStates(demoList);
+  for (const b of active) {
+    const key = String(b.legacy_book_id ?? b.book_id);
     if (states[key] === "given") continue;
-    if (b.status === "borrowed") states[key] = "given";
-    else states[key] = "reserved";
+    states[key] = b.status === "borrowed" ? "given" : "reserved";
   }
   return states;
 }
 
 /**
  * Живой статус КАЖДОЙ книги, у которой он не «Доступна»: reserved / given / returned.
- * Берётся из броней (data/bookings.json) и демо-транзакций — теми же правилами, что и в каталоге
+ * Берётся из броней (таблица bookings) и демо-транзакций (таблица transactions) — теми же правилами, что и в каталоге
  * (getBookStates), поэтому профиль, каталог и «Транзакции» всегда совпадают и обновляются сами
  * при бронировании, выдаче, возврате и отмене. «returned» — когда последняя бронь книги завершена
  * возвратом и новой активной нет. Отдаёт только статусы: без имён читателей и дат.
  */
 export async function getBookLiveStatuses(): Promise<Record<string, "reserved" | "given" | "returned">> {
   const out: Record<string, "reserved" | "given" | "returned"> = { ...(await getBookStates()) };
-  const latest = new Map<string, Booking>();
-  for (const b of await readAll()) {
-    const k = String(b.bookId);
+  const latest = new Map<string, { status: string; createdAt: string }>();
+  for (const b of await selectAll("bookings", "id,book_id,legacy_book_id,status,created_at")) {
+    const k = String(b.legacy_book_id ?? b.book_id);
+    const at = new Date(b.created_at).toISOString();
     const cur = latest.get(k);
-    if (!cur || b.createdAt > cur.createdAt) latest.set(k, b);
+    if (!cur || at > cur.createdAt) latest.set(k, { status: b.status, createdAt: at });
   }
   for (const [k, b] of latest) {
     if (!(k in out) && b.status === "returned") out[k] = "returned";
   }
   return out;
 }
+
+const RPC_ERRORS: [RegExp, string][] = [
+  [/BOOK_TAKEN/, "Эта книга уже забронирована"],
+  [/BOOK_NOT_FOUND/, "Книга не найдена"],
+  [/OWN_BOOK/, "Нельзя бронировать собственную книгу"],
+];
 
 export async function createBooking(input: {
   userId: string;
@@ -303,31 +348,22 @@ export async function createBooking(input: {
     throw new Error("bookId обязателен");
   }
 
-  // Проверка «книга свободна?» и запись брони — внутри одного замка,
-  // иначе две одновременные брони могут обе пройти проверку.
-  return withLock("bookings", async () => {
-    if (await isBookTaken(input.bookId)) {
-      throw new Error("Эта книга уже забронирована");
-    }
-
-    const all = await readAll();
-    const today = day();
-    const booking: Booking = {
-      id: uid(all),
-      userId: input.userId,
-      userName: input.userName,
-      bookId: Number(input.bookId),
-      bookTitle: input.bookTitle,
-      bookAuthor: input.bookAuthor,
-      status: "reserved",
-      createdAt: new Date().toISOString(),
-      startDate: today,
-      dueDate: plusDays(today, LOAN_DAYS),
-    };
-    all.push(booking);
-    await writeAll(all);
-    return booking;
+  // Проверка «книга свободна?», запись брони, журнал и статус книги — одна транзакция в БД
+  // с блокировкой по книге, плюс уникальный индекс «одна активная бронь на книгу».
+  const { data, error } = await supabase.rpc("kitapta_booking_create", {
+    p_user_id: String(input.userId),
+    p_user_name: input.userName ?? null,
+    p_book_id: String(input.bookId),
+    p_title: input.bookTitle,
+    p_author: input.bookAuthor,
+    p_loan_days: LOAN_DAYS,
   });
+  if (error) {
+    throw new Error(RPC_ERRORS.find(([re]) => re.test(error.message))?.[1] ?? error.message);
+  }
+  const booking = toBooking(data as Row);
+  if (!booking) throw new Error("Не удалось создать бронь");
+  return booking;
 }
 
 export async function applyAction(
@@ -335,82 +371,79 @@ export async function applyAction(
   id: string,
   action: BookingAction,
 ): Promise<BookingView | null> {
-  const changed = await withLock("bookings", async () => {
-    const all = await readAll();
-    const idx = all.findIndex((b) => b.id === id);
-    if (idx === -1) return null;
+  const current = await getBooking(id);
+  if (!current) return null;
+  const owner = await resolveBookOwner(current.bookId);
+  if (!allowedActionsFor(current, actor, owner).includes(action)) return null;
 
-    const b = all[idx];
-    const owner = await resolveBookOwner(b.bookId);
-    const allowed = allowedActionsFor(b, actor, owner);
-    if (!allowed.includes(action)) return null;
+  // Повторная проверка перехода и сама запись — атомарно в БД (строка брони заблокирована,
+  // статус книги и журнал операций обновляются в той же транзакции).
+  const { data, error } = await supabase.rpc("kitapta_booking_apply", {
+    p_id: id,
+    p_action: action,
+    p_actor_id: String(actor.id),
+    p_actor_name: actor.name,
+    p_actor_role: actor.role ?? "user",
+    p_is_manager: canManageBook(actor, owner),
+    p_loan_days: LOAN_DAYS,
+    p_extend_days: 7,
+  });
+  if (error) throw new Error(error.message);
+  const b = data ? toBooking(data as Row) : null;
+  if (!b) return null;
 
-    const today = day();
-
+  // Бронь уже сохранена: сбой уведомления не должен превращать успешное действие в ошибку
+  try {
+    const ownerUserId = await resolveUserId(owner);
+    // key делает уведомление идемпотентным: повтор того же действия не создаёт дубль
+    const key = (who: string) => `booking:${b.id}:${action}:${b.dueDate}:${who}`;
+    const byBorrower = String(b.userId) === String(actor.id);
+    const title = `«${b.bookTitle}»`;
     switch (action) {
       case "cancel":
-        b.status = "cancelled";
+        if (byBorrower) {
+          await notify(ownerUserId, {
+            type: "booking",
+            text: `${b.userName ?? "Читатель"} отменил(а) бронь книги ${title}.`,
+            href: "/transactions",
+            key: key("owner"),
+          });
+        } else {
+          await notify(b.userId, {
+            type: "booking",
+            text: `Бронь книги ${title} отменена владельцем.`,
+            href: "/transactions",
+            key: key("borrower"),
+          });
+        }
         break;
       case "issue":
-        b.status = "borrowed";
-        b.startDate = today;
-        b.dueDate = plusDays(today, LOAN_DAYS);
-        break;
-      case "return":
-        b.status = "returned";
-        b.returnedAt = today;
-        break;
-      case "extend":
-        b.dueDate = plusDays(b.dueDate < today ? today : b.dueDate, 7);
-        break;
-    }
-
-    await writeAll(all);
-    return { b, owner };
-  });
-  if (!changed) return null;
-  const { b, owner } = changed;
-
-  const ownerUserId = await resolveUserId(owner);
-  const byBorrower = String(b.userId) === String(actor.id);
-  const title = `«${b.bookTitle}»`;
-  switch (action) {
-    case "cancel":
-      if (byBorrower) {
-        await notify(ownerUserId, {
-          type: "booking",
-          text: `${b.userName ?? "Читатель"} отменил(а) бронь книги ${title}.`,
-          href: "/transactions",
-        });
-      } else {
         await notify(b.userId, {
           type: "booking",
-          text: `Бронь книги ${title} отменена владельцем.`,
+          text: `Книга ${title} выдана вам. Вернуть нужно до ${b.dueDate}.`,
           href: "/transactions",
+          key: key("borrower"),
         });
-      }
-      break;
-    case "issue":
-      await notify(b.userId, {
-        type: "booking",
-        text: `Книга ${title} выдана вам. Вернуть нужно до ${b.dueDate}.`,
-        href: "/transactions",
-      });
-      break;
-    case "return":
-      await notify(b.userId, {
-        type: "booking",
-        text: `Возврат книги ${title} принят. Спасибо!`,
-        href: "/transactions",
-      });
-      break;
-    case "extend":
-      await notify(b.userId, {
-        type: "return",
-        text: `Срок возврата книги ${title} продлён до ${b.dueDate}.`,
-        href: "/transactions",
-      });
-      break;
+        break;
+      case "return":
+        await notify(b.userId, {
+          type: "booking",
+          text: `Возврат книги ${title} принят. Спасибо!`,
+          href: "/transactions",
+          key: key("borrower"),
+        });
+        break;
+      case "extend":
+        await notify(b.userId, {
+          type: "return",
+          text: `Срок возврата книги ${title} продлён до ${b.dueDate}.`,
+          href: "/transactions",
+          key: key("borrower"),
+        });
+        break;
+    }
+  } catch (e) {
+    console.error("Booking notification failed", e);
   }
 
   return {
@@ -441,8 +474,6 @@ export type DemoTx = {
   dueDate: string;
 };
 
-const demo = demoTx as DemoTx[];
-
 type Loan = { status: string; dueDate: string; returnedAt?: string };
 
 function summarize(loans: Loan[]): Reliability {
@@ -470,6 +501,7 @@ function summarize(loans: Loan[]): Reliability {
 
 function reliabilityFor(
   all: Booking[],
+  demo: DemoTx[],
   cache: Map<string, Reliability>,
   userId?: string,
   name?: string,
@@ -485,7 +517,8 @@ function reliabilityFor(
 }
 
 export async function getReliability(userId?: string, name?: string): Promise<Reliability> {
-  return reliabilityFor(await readAll(), new Map(), userId, name);
+  const [all, demo] = await Promise.all([readAll(), !userId && name ? readDemoState() : Promise.resolve([])]);
+  return reliabilityFor(all, demo, new Map(), userId, name);
 }
 
 export type Borrower = {
@@ -500,7 +533,7 @@ export type Borrower = {
 };
 
 export async function getBookBorrowers(bookId: number): Promise<Borrower[]> {
-  const all = await readAll();
+  const [all, demo] = await Promise.all([readAll(), readDemoState()]);
   const cache = new Map<string, Reliability>();
 
   const fromServer: Borrower[] = all
@@ -513,7 +546,7 @@ export async function getBookBorrowers(bookId: number): Promise<Borrower[]> {
       startDate: b.startDate,
       dueDate: b.dueDate,
       returnedAt: b.returnedAt,
-      reliability: reliabilityFor(all, cache, b.userId, b.userName),
+      reliability: reliabilityFor(all, demo, cache, b.userId, b.userName),
     }));
 
   const fromDemo: Borrower[] = demo
@@ -524,7 +557,7 @@ export async function getBookBorrowers(bookId: number): Promise<Borrower[]> {
       status: (d.status === "borrowed" && d.dueDate < day() ? "overdue" : d.status) as BookingStatus,
       startDate: d.startDate,
       dueDate: d.dueDate,
-      reliability: reliabilityFor(all, cache, undefined, d.person),
+      reliability: reliabilityFor(all, demo, cache, undefined, d.person),
     }));
 
   return [...fromServer, ...fromDemo].sort((a, b) => b.startDate.localeCompare(a.startDate));

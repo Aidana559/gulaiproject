@@ -1,8 +1,7 @@
 import { FaStar } from "react-icons/fa";
 import { getBookBorrowers, type Borrower, type Reliability } from "@/lib/bookings";
-import { readJson } from "@/lib/db";
+import { reviewSummary } from "@/lib/reviews-store";
 import { formatDate, txLabels, txStyles } from "@/data/transactions";
-import type { Review } from "@/lib/types";
 import BorrowerReview from "./BorrowerReview";
 import ReportButton from "./ReportButton";
 import UserLink from "./UserLink";
@@ -19,7 +18,6 @@ function reliabilityText(r: Reliability) {
   return `Возвращает вовремя: ${r.percent}% (${r.onTime} из ${r.total})`;
 }
 
-/** Список тех, кто брал книгу, с надёжностью каждого читателя. Скроллится внутри родителя фиксированной высоты. */
 export default async function BookBorrowers({
   bookId,
   ownerKey,
@@ -28,14 +26,11 @@ export default async function BookBorrowers({
   ownerKey: string;
 }) {
   const borrowers = await getBookBorrowers(bookId);
-  const reviews = await readJson<Review[]>("reviews.json", []);
-
-  const ratingOf = (b: Borrower) => {
-    const key = b.userId ?? b.name;
-    const list = reviews.filter((r) => r.targetType === "user" && r.targetId === key);
-    const avg = list.length ? list.reduce((s, r) => s + r.rating, 0) / list.length : 0;
-    return { avg, count: list.length };
-  };
+  const keys = [...new Set(borrowers.map((b) => String(b.userId ?? b.name)))];
+  const ratings = new Map(await Promise.all(keys.map(async (key) => {
+    const summary = await reviewSummary("user", key);
+    return [key, { avg: summary.average, count: summary.count }] as const;
+  })));
 
   if (borrowers.length === 0) {
     return (
@@ -48,7 +43,7 @@ export default async function BookBorrowers({
   return (
     <ul className="h-full divide-y divide-stone-100 overflow-y-auto overscroll-contain">
       {borrowers.map((b) => {
-        const rating = ratingOf(b);
+        const rating = ratings.get(String(b.userId ?? b.name)) ?? { avg: 0, count: 0 };
         return (
           <li key={b.key} className="flex flex-col gap-3 p-4">
             <div className="flex items-start justify-between gap-3">

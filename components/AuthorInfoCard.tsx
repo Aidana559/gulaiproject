@@ -1,11 +1,11 @@
 import { getAuthorInfo } from "@/lib/author-info";
 
-/** «Об авторе»: краткая справка из Википедии/Викиданных. Если данных нет — блок не показывается. */
 export default async function AuthorInfoCard({ author }: { author: string }) {
   const info = await getAuthorInfo(author);
   if (!info || !(info.extract || info.description)) return null;
 
   const years = [info.born, info.died].filter(Boolean).join(" — ");
+  const dateLabel = info.born && info.died ? "Годы жизни" : info.born ? "Дата рождения" : "Дата смерти";
 
   return (
     <aside aria-label="Об авторе" className="min-w-0 rounded-2xl bg-white p-5 ring-1 ring-stone-200">
@@ -13,7 +13,6 @@ export default async function AuthorInfoCard({ author }: { author: string }) {
 
       <div className="mt-3 flex items-start gap-3">
         {info.photo && (
-          // eslint-disable-next-line @next/next/no-img-element
           <img
             src={info.photo}
             alt={info.name}
@@ -38,7 +37,7 @@ export default async function AuthorInfoCard({ author }: { author: string }) {
         <dl className="mt-4 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 text-sm">
           {years && (
             <>
-              <dt className="text-stone-400">Годы жизни</dt>
+              <dt className="text-stone-400">{dateLabel}</dt>
               <dd className="font-medium text-stone-800">{years}</dd>
             </>
           )}

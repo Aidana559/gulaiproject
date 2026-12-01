@@ -1,4 +1,4 @@
-import { readJson, withLock, writeJson } from "./db";
+import { supabase } from "./supabase-server";
 
 
 
@@ -29,7 +29,6 @@ type Entry = {
   aliases?: string[];
 };
 
-const FILE = "authors.json";
 const ALGO_VERSION = 6;
 const TTL_MS = { ok: 30 * 86_400_000, none: 7 * 86_400_000, error: 10 * 60_000 };
 const UA = "Kitapta/1.0 (student book exchange; contact: admin@kitapta.local)";
@@ -454,15 +453,41 @@ async function fetchAuthorInfo(name: string): Promise<AuthorInfo | null> {
   return null;
 }
 
+/** Сырой ответ kitapta_author_get / kitapta_author_records -> Entry (кэш + ручные правки + варианты имён). */
+type RecordRow = {
+  key: string;
+  manual?: Partial<AuthorInfo> | null;
+  cache?: { status: Entry["status"]; info?: AuthorInfo | null; version?: number | null; fetchedAt: string } | null;
+  aliases?: string[];
+};
+
+const toEntry = (r: RecordRow): Entry => ({
+  key: r.key,
+  v: r.cache?.version ?? undefined,
+  status: r.cache?.status ?? "none",
+  fetchedAt: r.cache?.fetchedAt ?? "",
+  info: r.cache?.info ?? undefined,
+  manual: r.manual && Object.keys(r.manual).length ? r.manual : undefined,
+  aliases: r.aliases ?? [],
+});
+
+async function readEntry(name: string): Promise<Entry | undefined> {
+  const { data, error } = await supabase.rpc("kitapta_author_get", { p_name: name });
+  if (error) throw new Error(error.message);
+  const row = data as RecordRow & { authorId: string | null };
+  // записи нет ни в authors, ни в author_cache — как раньше, «не найдено»
+  if (!row.authorId && !row.cache) return undefined;
+  return toEntry(row);
+}
+
 export async function getAuthorInfo(name: string, force = false): Promise<AuthorInfo | null> {
   if (name.trim().length < 2) return null;
   const key = authorKey(name);
 
-  const all = await readJson<Entry[]>(FILE, []);
-  const hit = all.find((e) => e.key === key);
+  const hit = await readEntry(name);
 
   const merge = (info?: AuthorInfo | null, manual = hit?.manual): AuthorInfo | null => manual && Object.values(manual).some(Boolean) ? { ...info, name: info?.name ?? name, ...Object.fromEntries(Object.entries(manual).filter(([,v]) => !!v)), source: "manual" } : info ?? null;
-  const fresh = hit && Date.now() - new Date(hit.fetchedAt).getTime() < TTL_MS[hit.status];
+  const fresh = hit?.fetchedAt && Date.now() - new Date(hit.fetchedAt).getTime() < TTL_MS[hit.status];
   // Re-fetch when algorithm advanced and record lacks photo/extract or the new multi-link fields.
   const missingLinks =
     hit?.status === "ok" &&
@@ -490,31 +515,29 @@ export async function getAuthorInfo(name: string, force = false): Promise<Author
     status = "error";
   }
 
-  await withLock("authors", async () => {
-    const cur = await readJson<Entry[]>(FILE, []);
-    const prev = cur.find((e) => e.key === key);
-    const entry: Entry = {
-      key,
-      v: ALGO_VERSION,
-      status,
-      fetchedAt: new Date().toISOString(),
-      info: info ?? prev?.info,
-      manual: prev?.manual,
-      aliases: prev?.aliases,
-    };
-    await writeJson(FILE, [...cur.filter((e) => e.key !== key), entry]);
+  // Кэш сохраняется в author_cache; если автор есть в authors — его карточка обновляется
+  // (ручные правки администратора при этом остаются сильнее найденных данных).
+  const { error } = await supabase.rpc("kitapta_author_cache_save", {
+    p_key: key,
+    p_status: status,
+    p_info: info,
+    p_version: ALGO_VERSION,
+    p_fetched_at: new Date().toISOString(),
   });
+  if (error) console.error("Author cache save failed", error.message);
 
   return merge(info ?? hit?.info);
 }
 
-export async function listAuthorRecords() { return readJson<Entry[]>(FILE, []); }
+/** Все авторы из БД в виде записей (key = нормализованное имя). Для админ-панели. */
+export async function listAuthorRecords(): Promise<Entry[]> {
+  const { data, error } = await supabase.rpc("kitapta_author_records");
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as RecordRow[]).map(toEntry);
+}
+
+/** Ручные правки администратора и варианты имени. Автор создаётся в authors, если его там ещё нет. */
 export async function saveAuthorRecord(name: string, manual: Partial<AuthorInfo>, aliases: string[]) {
-  await withLock("authors", async () => {
-    const all = await listAuthorRecords();
-    const key = authorKey(name);
-    const previous = all.find(e => e.key === key);
-    const entry: Entry = { key, status: "none", fetchedAt: "", ...previous, manual: Object.fromEntries(Object.entries({ ...previous?.manual, ...manual }).filter(([,v]) => !!v)), aliases };
-    await writeJson(FILE, [...all.filter(e => e.key !== key), entry]);
-  });
+  const { error } = await supabase.rpc("kitapta_author_save", { p_name: name, p_manual: manual, p_aliases: aliases });
+  if (error) throw new Error(error.message);
 }

@@ -1,4 +1,5 @@
-import { readJson, uid, withLock, writeJson } from "@/lib/db";
+import { randomUUID } from "node:crypto";
+import { supabase } from "@/lib/supabase-server";
 import { getAllBooks, getBook, patchBook, type ServerBook } from "@/lib/books-store";
 import { notify, resolveUserId } from "@/lib/notifications";
 import { findUserById } from "@/lib/auth";
@@ -14,18 +15,22 @@ import {
   type ModerationEntry,
 } from "@/lib/moderation-shared";
 
-const LOG_FILE = "moderation-log.json";
-const LOCK = "moderation";
 
 export type Actor = { id: string; name: string; role: ActorRole };
 
 export const SYSTEM_ACTOR: Actor = { id: "system", name: "Система", role: "system" };
 
 export async function readLog(): Promise<ModerationEntry[]> {
-  return readJson<ModerationEntry[]>(LOG_FILE, []);
+  const result: ModerationEntry[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await supabase.from("moderation_logs").select("*").order("id").range(offset, offset + 499);
+    if (error) throw error;
+    for (const r of data ?? []) result.push({ id: r.id, bookId: r.book_id, bookTitle: r.book_title, authorId: r.author_id ?? undefined, authorName: r.author_name, action: r.action, actorId: r.actor_id, actorName: r.actor_name, actorRole: r.actor_role, reason: r.reason ?? undefined, until: r.action === "hidden" ? r.until : undefined, stateAfter: r.state_after, createdAt: new Date(r.created_at).toISOString() });
+    if ((data?.length ?? 0) < 500) return result;
+  }
 }
 
-/** История действий над одной книгой (новые — первыми). Работает и для удалённых книг. */
+
 export async function historyFor(bookId: string | number): Promise<ModerationEntry[]> {
   const all = await readLog();
   return all
@@ -40,11 +45,7 @@ function notificationText(e: ModerationEntry): string {
   return parts.join(" ");
 }
 
-/**
- * Записывает действие в журнал и (если действие не самого автора) уведомляет автора.
- * Дубли исключены: ключ уведомления привязан к id записи журнала, а повторное одинаковое
- * действие над книгой в том же состоянии отсекается вызывающим кодом.
- */
+
 async function record(
   book: ServerBook,
   action: ModerationAction,
@@ -53,7 +54,7 @@ async function record(
 ): Promise<ModerationEntry> {
   const authorId = await resolveUserId({ ownerId: book.ownerId, ownerName: book.owner });
   const entry: ModerationEntry = {
-    id: "",
+    id: randomUUID(),
     bookId: String(book.id),
     bookTitle: book.title,
     authorId,
@@ -68,12 +69,8 @@ async function record(
     createdAt: new Date().toISOString(),
   };
 
-  await withLock(LOCK, async () => {
-    const log = await readLog();
-    entry.id = uid(log);
-    log.push(entry);
-    await writeJson(LOG_FILE, log);
-  });
+  const { error } = await supabase.from("moderation_logs").insert({ id: entry.id, book_id: entry.bookId, book_title: entry.bookTitle, author_id: entry.authorId ?? null, author_name: entry.authorName, action: entry.action, actor_id: entry.actorId, actor_name: entry.actorName, actor_role: entry.actorRole, reason: entry.reason ?? null, until: entry.until ?? null, state_after: entry.stateAfter, created_at: entry.createdAt, legacy_data: entry });
+  if (error) throw error;
 
   const selfAction = actor.role === "user" || (authorId != null && authorId === actor.id);
   if (!selfAction) {
@@ -90,7 +87,7 @@ async function record(
 
 const cleanReason = (r?: string | null) => (r ?? "").trim().slice(0, 500) || undefined;
 
-/** Скрыть книгу (временно, если задан until). Повтор с теми же параметрами — без эффекта. */
+
 export async function hideBook(
   book: ServerBook,
   actor: Actor,
@@ -101,7 +98,7 @@ export async function hideBook(
   const now = new Date().toISOString();
 
   if (book.hidden && (book.hiddenUntil ?? null) === until && (book.hiddenReason ?? undefined) === reason) {
-    return book; // то же самое скрытие уже действует — не дублируем запись и уведомление
+    return book; 
   }
 
   const updated = await patchBook(String(book.id), {
@@ -116,7 +113,7 @@ export async function hideBook(
   return updated;
 }
 
-/** Снять скрытие (вручную). */
+
 export async function unhideBook(
   book: ServerBook,
   actor: Actor,
@@ -129,11 +126,7 @@ export async function unhideBook(
   return updated;
 }
 
-/**
- * Автор скрывает свою книгу из каталога / публикует её снова. Меняется ТОЛЬКО ownerHidden:
- * решения модерации (hidden, reviewed) не затрагиваются, поэтому скрытие не обходит модерацию.
- * Вызывающий код обязан проверить роль `user` и владение (см. lib/listing-access.ts).
- */
+
 export async function setOwnerVisibility(
   book: ServerBook,
   actor: Actor,
@@ -161,7 +154,7 @@ const clearHide = (): Partial<ServerBook> => ({
   moderationNote: undefined,
 });
 
-/** Мягкое удаление: книга остаётся в базе с пометкой deleted, история сохраняется. */
+
 export async function deleteBook(
   book: ServerBook,
   actor: Actor,
@@ -181,7 +174,7 @@ export async function deleteBook(
   });
 }
 
-/** Восстановить удалённую книгу — она снова публикуется. */
+
 export async function restoreBook(
   book: ServerBook,
   actor: Actor,
@@ -200,7 +193,7 @@ export async function restoreBook(
   return updated;
 }
 
-/** Книга прошла проверку. */
+
 export async function approveBook(book: ServerBook, actor: Actor): Promise<ServerBook | undefined> {
   if (book.reviewed) return book;
   const updated = await patchBook(String(book.id), { reviewed: true });
@@ -208,15 +201,11 @@ export async function approveBook(book: ServerBook, actor: Actor): Promise<Serve
   return updated;
 }
 
-/**
- * Автовосстановление: у скрытых книг, у которых срок скрытия истёк, снимаем скрытие,
- * пишем в журнал и уведомляем автора. Удалённые книги не трогаем (другое ограничение).
- * Безопасно вызывать часто — работает только если есть что восстанавливать.
- */
+
 let sweeping: Promise<number> | null = null;
-// Проверка вызывается из каждого запроса каталога, книги и уведомлений. Читателям срок скрытия виден сразу
-// (isHiddenNow сравнивает с текущим временем), а сам sweep лишь «записывает» публикацию и шлёт уведомление,
-// поэтому достаточно запускать его не чаще раза в SWEEP_EVERY_MS.
+
+
+
 const SWEEP_EVERY_MS = 30_000;
 let lastSweep = 0;
 export function sweepExpiredHides(): Promise<number> {
@@ -235,7 +224,7 @@ export function sweepExpiredHides(): Promise<number> {
     );
     let n = 0;
     for (const stale of expired) {
-      // перечитываем: за это время книгу могли скрыть заново или удалить
+      
       const b = await getBook(String(stale.id), { includeHidden: true, includeDeleted: true });
       if (!b || b.deleted || !b.hidden || !b.hiddenUntil) continue;
       if (new Date(b.hiddenUntil).getTime() > Date.now()) continue;
@@ -254,7 +243,7 @@ export function sweepExpiredHides(): Promise<number> {
   return run;
 }
 
-/** Данные для карточки «Информация о книге» */
+
 export async function bookInfo(book: ServerBook, forStaff: boolean) {
   const history = await historyFor(book.id);
   const state = bookState(book);

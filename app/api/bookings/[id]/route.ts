@@ -33,7 +33,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   return NextResponse.json({ booking });
 }
 
-/** Permanently delete the current borrower's cancelled booking. */
+/** «Удалить» отменённую бронь читателя: запись остаётся в БД (история), но скрывается из списков. */
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Не авторизован" }, { status: 401 });

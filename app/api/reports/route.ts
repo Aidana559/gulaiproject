@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { listUsers } from "@/lib/auth";
 import { getAllBooks, getBook, isHiddenNow } from "@/lib/books-store";
-import { readJson, uid, writeJson } from "@/lib/db";
 import {
   COMMENT_MAX,
   NOTE_MAX,
@@ -13,12 +14,19 @@ import {
   normalizeStatus,
   reasonLabel,
 } from "@/lib/reports";
-import { REPORTS_FILE, applyDecision, normalizeReport as normalize, withReportsLock as withLock } from "@/lib/reports-server";
+import {
+  applyDecision,
+  normalizeReport as normalize,
+  notifyReporterDecided,
+  notifyReporterInReview,
+  notifyReviewRemoved,
+  notifyStaffNewReport,
+} from "@/lib/reports-server";
+import { createReport, getReport, hasReport, listReports, publicReport, saveReport } from "@/lib/reports-store";
+import { getReview, getReviewsByIds, removeReview } from "@/lib/reviews-store";
 import { bad, forbidden, getActor, isOwner, isStaff, unauthorized } from "@/lib/server-auth";
-import type { Report, ReportDecision, ReportStatus, ReportTargetType, Review, User } from "@/lib/types";
+import type { ReportDecision, ReportStatus, ReportTargetType } from "@/lib/types";
 
-const FILE = REPORTS_FILE;
-const REVIEWS = "reviews.json";
 const TARGET_TYPES: ReportTargetType[] = ["book", "review", "user"];
 
 const snippet = (s: string, n = 200) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -28,10 +36,10 @@ export async function GET(req: Request) {
   if (!actor) return unauthorized();
   if (!isStaff(actor)) return forbidden();
 
-  const reports = (await readJson<Report[]>(FILE, [])).map(normalize);
+  const reports = (await listReports()).map(normalize);
   const books = await getAllBooks({ includeHidden: true });
-  const reviews = await readJson<Review[]>(REVIEWS, []);
-  const users = await readJson<User[]>("users.json", []);
+  const reviews = await getReviewsByIds(reports.filter((r) => r.targetType === "review").map((r) => r.targetId));
+  const users = await listUsers();
 
   const perTarget = new Map<string, number>();
   for (const r of reports) {
@@ -40,7 +48,8 @@ export async function GET(req: Request) {
   }
 
   const enriched = reports
-    .map((r) => {
+    .map((stored) => {
+      const r = publicReport(stored);
       const base = {
         ...r,
         reporterName: users.find((u) => String(u.id) === r.reporterId)?.name ?? "?",
@@ -61,8 +70,7 @@ export async function GET(req: Request) {
       }
 
       if (r.targetType === "user") {
-        const u =
-          users.find((x) => String(x.id) === r.targetId) ?? users.find((x) => x.name === r.targetId);
+        const u = users.find((x) => String(x.id) === r.targetId) ?? users.find((x) => x.name === r.targetId);
         return {
           ...base,
           targetExists: !!u || books.some((b) => b.owner === r.targetId),
@@ -115,14 +123,13 @@ export async function POST(req: Request) {
     targetId = String(book.id);
     targetLabel = book.title;
   } else if (targetType === "review") {
-    const reviews = await readJson<Review[]>(REVIEWS, []);
-    const rev = reviews.find((r) => r.id === targetId);
+    const rev = await getReview(targetId);
     if (!rev) return bad("Отзыв не найден");
     if (rev.authorId === String(actor.id)) return bad("Нельзя пожаловаться на свой отзыв");
     targetLabel = `${rev.authorName}: ${snippet(rev.text || `оценка ${rev.rating}/5`)}`;
   } else {
     // id пользователя или имя владельца (в старых книгах нет ownerId)
-    const users = await readJson<User[]>("users.json", []);
+    const users = await listUsers();
     const u = users.find((x) => String(x.id) === targetId) ?? users.find((x) => x.name === targetId);
     if (u) {
       targetId = String(u.id);
@@ -133,41 +140,29 @@ export async function POST(req: Request) {
       if (!b) return bad("Пользователь не найден");
       targetLabel = b.owner;
     }
-    if (targetId === String(actor.id) || targetLabel === actor.name)
-      return bad("Нельзя пожаловаться на себя");
+    if (targetId === String(actor.id) || targetLabel === actor.name) return bad("Нельзя пожаловаться на себя");
   }
 
-  return withLock(async () => {
-    const reports = (await readJson<Report[]>(FILE, [])).map(normalize);
-    const reporterId = String(actor.id);
+  const reporterId = String(actor.id);
+  const dupMsg = "Вы уже отправили жалобу на этот объект. Мы её рассматриваем.";
 
-    // защита от повторов: один пользователь — одна жалоба на один объект
-    const dup = reports.find(
-      (r) => r.reporterId === reporterId && r.targetType === targetType && r.targetId === targetId,
-    );
-    if (dup) {
-      return NextResponse.json(
-        { error: "Вы уже отправили жалобу на этот объект. Мы её рассматриваем." },
-        { status: 409 },
-      );
-    }
+  // защита от повторов: один пользователь — одна жалоба на один объект (плюс уникальный индекс в БД)
+  if (await hasReport(reporterId, targetType, targetId)) return NextResponse.json({ error: dupMsg }, { status: 409 });
 
-    reports.push({
-      id: uid(reports),
-      targetType,
-      targetId,
-      targetLabel,
-      bookId: targetType === "book" ? targetId : undefined, // нужен каскадному удалению книги
-      reporterId,
-      reasonCode,
-      reason: reasonLabel(reasonCode) ?? reasonCode,
-      comment: comment || undefined,
-      status: "new",
-      createdAt: new Date().toISOString(),
-    });
-    await writeJson(FILE, reports);
-    return NextResponse.json({ ok: true });
+  const created = await createReport({
+    id: randomUUID(),
+    targetType,
+    targetId,
+    targetLabel,
+    reporterId,
+    reasonCode,
+    reason: reasonLabel(reasonCode) ?? reasonCode,
+    comment: comment || undefined,
   });
+  if (created === "duplicate") return NextResponse.json({ error: dupMsg }, { status: 409 });
+
+  await notifyStaffNewReport(created);
+  return NextResponse.json({ ok: true });
 }
 
 export async function PATCH(req: Request) {
@@ -216,27 +211,29 @@ export async function PATCH(req: Request) {
     if (!isDecision(decision)) return bad("Выберите решение по жалобе");
   }
 
-  return withLock(async () => {
-    const reports = (await readJson<Report[]>(FILE, [])).map(normalize);
-    const r = reports.find((x) => x.id === id);
-    if (!r) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
+  // Жалобу могут рассматривать несколько сотрудников одновременно: изменение сохраняется, только если жалоба
+  // с момента чтения не менялась; иначе она перечитывается и решение проверяется заново.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stored = await getReport(id);
+    if (!stored) return NextResponse.json({ error: "Не найдено" }, { status: 404 });
+    const r = normalize(stored);
     const done = isHistoryStatus(r.status);
     const now = new Date().toISOString();
+    let reviewAuthorId: string | undefined;
 
     if (action === "take") {
-      if (done) return NextResponse.json({ error: "Жалоба уже рассмотрена", report: r }, { status: 409 });
-      if (r.status === "new") {
-        r.trail = [
-          ...(r.trail ?? []),
-          { at: now, byId: by.id, byName: by.name, byRole: by.role, from: "new" as ReportStatus, to: "in_review" as ReportStatus },
-        ];
-        r.status = "in_review";
-        r.inReviewBy = by.name;
-        r.inReviewAt = now;
-        r.updatedAt = now;
-      }
+      if (done) return NextResponse.json({ error: "Жалоба уже рассмотрена", report: publicReport(r) }, { status: 409 });
+      if (r.status !== "new") return NextResponse.json({ ok: true, report: publicReport(r) }); // уже в работе
+      r.trail = [
+        ...(r.trail ?? []),
+        { at: now, byId: by.id, byName: by.name, byRole: by.role, from: "new" as ReportStatus, to: "in_review" as ReportStatus },
+      ];
+      r.status = "in_review";
+      r.inReviewBy = by.name;
+      r.inReviewAt = now;
+      r.updatedAt = now;
     } else if (action === "reopen") {
-      if (!done) return NextResponse.json({ ok: true, report: r });
+      if (!done) return NextResponse.json({ ok: true, report: publicReport(r) });
       r.trail = [
         ...(r.trail ?? []),
         { at: now, byId: by.id, byName: by.name, byRole: by.role, from: r.status as ReportStatus, to: "in_review" as ReportStatus, note: "Возвращена в работу" },
@@ -255,7 +252,7 @@ export async function PATCH(req: Request) {
       r.closedWithReportId = undefined;
     } else {
       const d = decision as ReportDecision;
-      if (done) return NextResponse.json({ error: "Жалоба уже рассмотрена", report: r }, { status: 409 });
+      if (done) return NextResponse.json({ error: "Жалоба уже рассмотрена", report: publicReport(r) }, { status: 409 });
       if (!decisionsForTarget(r.targetType).includes(d)) return bad("Это решение не подходит для данной жалобы");
 
       if (d === "book_hidden" || d === "book_deleted") {
@@ -265,25 +262,37 @@ export async function PATCH(req: Request) {
         if (!ok) return bad(d === "book_hidden" ? "Сначала скройте книгу" : "Сначала удалите книгу");
       }
       if (d === "review_deleted") {
-        const reviews = await readJson<Review[]>(REVIEWS, []);
-        if (reviews.some((rev) => rev.id === r.targetId)) {
-          await writeJson(REVIEWS, reviews.filter((rev) => rev.id !== r.targetId));
-        }
+        // персонал удаляет отзыв по жалобе; если отзыв уже удалён — это не ошибка
+        reviewAuthorId = (await getReview(r.targetId))?.authorId;
+        await removeReview(r.targetId, by.id, true);
       }
 
       applyDecision(r, d, by, note);
+    }
+
+    const saved = await saveReport(r);
+    if (!saved) continue; // жалобу успели изменить — перечитываем
+
+    // побочные действия — только после успешного сохранения
+    if (action === "take") {
+      await notifyReporterInReview(saved);
+    } else if (action === "resolve") {
+      await notifyReporterDecided(saved);
+      const d = decision as ReportDecision;
+      if (d === "review_deleted" && reviewAuthorId && reviewAuthorId !== saved.reporterId) await notifyReviewRemoved(reviewAuthorId, saved);
 
       // действие над объектом закрывает и остальные жалобы на него — каждая со своей записью в истории
       if (d === "book_hidden" || d === "book_deleted" || d === "review_deleted") {
-        for (const o of reports) {
-          if (o.id === r.id || o.targetType !== r.targetType || o.targetId !== r.targetId) continue;
-          if (isHistoryStatus(o.status)) continue;
-          applyDecision(o, d, by, note, r.id);
+        for (const other of (await listReports()).map(normalize)) {
+          if (other.id === saved.id || other.targetType !== saved.targetType || other.targetId !== saved.targetId) continue;
+          if (isHistoryStatus(other.status)) continue;
+          applyDecision(other, d, by, note, saved.id);
+          const closed = await saveReport(other);
+          if (closed) await notifyReporterDecided(closed);
         }
       }
     }
-
-    await writeJson(FILE, reports);
-    return NextResponse.json({ ok: true, report: r });
-  });
+    return NextResponse.json({ ok: true, report: publicReport(saved) });
+  }
+  return NextResponse.json({ error: "Жалоба только что была изменена другим сотрудником. Обновите страницу." }, { status: 409 });
 }
