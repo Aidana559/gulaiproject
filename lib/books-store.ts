@@ -118,6 +118,7 @@ export type ListQuery = {
   category?: string;
   genre?: string | string[];
   author?: string;
+  authorBookIds?: string[];
   year?: number;
   status?: string;
   state?: "published" | "pending" | "hidden" | "deleted" | "all";
@@ -186,7 +187,10 @@ export async function listBooks(query: ListQuery): Promise<ListResult> {
     const wantCat = parseCategory(query.category);
     list = wantCat ? list.filter((b) => b.category === wantCat) : [];
   }
-  if (query.author) {
+  if (query.authorBookIds) {
+    const ids = new Set(query.authorBookIds);
+    list = list.filter(b => ids.has(String(b.id)));
+  } else if (query.author) {
     const a = query.author.trim().toLowerCase();
     list = list.filter((b) => b.author.trim().toLowerCase() === a);
   }

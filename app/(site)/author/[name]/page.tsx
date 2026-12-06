@@ -2,25 +2,28 @@ export const instant = false;
 
 import { Suspense } from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { authorHref, authorFromSegment } from "@/lib/author-url";
 import { FiArrowLeft } from "react-icons/fi";
 import BookCard from "@/components/BookCard";
 import AuthorProfile, { AuthorHeadingOnly } from "@/components/AuthorProfile";
 import { LinkButton } from "@/components/Button";
 import { listBooks } from "@/lib/books-store";
+import { resolveAuthor, authorBookIds } from "@/lib/author-catalog";
 import { splitAuthors } from "@/lib/author-info";
 import type { Book } from "@/data/books";
 
 export default async function AuthorPage({ params }: { params: Promise<{ name: string }> }) {
   const { name: raw } = await params;
-  let author = raw;
-  try {
-    author = decodeURIComponent(raw);
-  } catch {
-    /* оставляем как есть */
-  }
+  const decoded = authorFromSegment(raw);
+  if (decoded === null && raw.trim()) redirect(authorHref(raw));
+  const input = decoded ?? raw;
+  const resolved = await resolveAuthor(input);
+  if (resolved && input !== resolved.id) redirect(authorHref(resolved.id));
+  const author = resolved?.name ?? input;
 
-  const people = splitAuthors(author);
-  const { books, total } = await listBooks({ author, limit: 100, sort: "title" });
+  const people = resolved ? [author] : splitAuthors(author);
+  const { books, total } = await listBooks({ author, authorBookIds: resolved ? await authorBookIds(resolved.id) : undefined, limit: 100, sort: "title" });
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -31,8 +34,7 @@ export default async function AuthorPage({ params }: { params: Promise<{ name: s
         / Автор
       </nav>
 
-      {/* Имя автора, под ним справка из Википедии, ниже — его книги.
-          Если в поле несколько авторов («А, Б, В») — справка про каждого отдельно. */}
+
       {people.length <= 1 ? (
         <Suspense
           fallback={
@@ -43,7 +45,7 @@ export default async function AuthorPage({ params }: { params: Promise<{ name: s
             </div>
           }
         >
-          <AuthorProfile author={author} total={total} books={books} />
+          <AuthorProfile author={author} authorId={resolved?.id} total={total} books={books} />
         </Suspense>
       ) : (
         <>

@@ -1,5 +1,6 @@
 "use client";
 
+import { authorHref } from "@/lib/author-url";
 import UserLink from "@/components/UserLink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -382,7 +383,7 @@ export default function BooksPanel() {
                   </div>
                   <p className="mt-1 break-words text-sm text-stone-600">
                     {b.author?.trim() ? (
-                      <Link href={`/author/${encodeURIComponent(b.author)}`} className="hover:text-[#59683f] hover:underline focus-visible:underline">
+                      <Link href={authorHref(b.author)} className="hover:text-[#59683f] hover:underline focus-visible:underline">
                         {b.author}
                       </Link>
                     ) : b.author}

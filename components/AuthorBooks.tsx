@@ -1,5 +1,6 @@
 "use client";
 
+import { authorHref } from "@/lib/author-url";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { FiBookOpen, FiChevronRight } from "react-icons/fi";
@@ -143,7 +144,7 @@ export default function AuthorBooks({
 
       <div className="shrink-0 border-t border-stone-200 px-5 py-3">
         <Link
-          href={`/author/${encodeURIComponent(author)}`}
+          href={authorHref(author)}
           className="text-sm font-medium text-indigo-700 hover:underline"
         >
           Все книги автора →

@@ -480,11 +480,11 @@ async function readEntry(name: string): Promise<Entry | undefined> {
   return toEntry(row);
 }
 
-export async function getAuthorInfo(name: string, force = false): Promise<AuthorInfo | null> {
+export async function getAuthorInfo(name: string, force = false, authorId?: string): Promise<AuthorInfo | null> {
   if (name.trim().length < 2) return null;
-  const key = authorKey(name);
+  const key = authorId ?? authorKey(name);
 
-  const hit = await readEntry(name);
+  const hit = await readEntry(authorId ?? name);
 
   const merge = (info?: AuthorInfo | null, manual = hit?.manual): AuthorInfo | null => manual && Object.values(manual).some(Boolean) ? { ...info, name: info?.name ?? name, ...Object.fromEntries(Object.entries(manual).filter(([,v]) => !!v)), source: "manual" } : info ?? null;
   const fresh = hit?.fetchedAt && Date.now() - new Date(hit.fetchedAt).getTime() < TTL_MS[hit.status];
@@ -506,7 +506,7 @@ export async function getAuthorInfo(name: string, force = false): Promise<Author
   let status: Entry["status"] = "none";
   let info: AuthorInfo | null = null;
   try {
-    for (const variant of [...(hit?.aliases ?? []), name]) {
+    for (const variant of Array.from(new Set([name, ...(hit?.aliases ?? [])])).filter(v => !/^runtime-[a-f0-9]+$/i.test(v))) {
       try { info = await fetchAuthorInfo(variant); } catch { continue; }
       if (info) break;
     }

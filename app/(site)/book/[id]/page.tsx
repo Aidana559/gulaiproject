@@ -1,5 +1,6 @@
 export const instant = false;
 
+import { authorHref } from "@/lib/author-url";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { categoryLabels, type Book } from "@/data/books";
@@ -106,7 +107,7 @@ export default async function BookPage({ params }: { params: Promise<{ id: strin
               <span key={name}>
                 {i > 0 && (i === arr.length - 1 ? " и " : ", ")}
                 <Link
-                  href={`/author/${encodeURIComponent(name)}`}
+                  href={authorHref(name)}
                   className="hover:text-indigo-600 hover:underline"
                 >
                   {name}

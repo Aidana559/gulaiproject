@@ -1,3 +1,4 @@
+import { authorHref } from "@/lib/author-url";
 import UserLink from "@/components/UserLink";
 import Link from "next/link";
 import { categoryLabels, type Book } from "@/data/books";
@@ -28,7 +29,7 @@ export default function CatalogBookCard({ book }: { book: Book }) {
 
         <p className="mt-1 line-clamp-2 text-sm">
           <Link
-            href={`/author/${encodeURIComponent(book.author)}`}
+            href={authorHref(book.author)}
             className="relative z-10 text-stone-500 hover:text-indigo-600 hover:underline"
           >
             {book.author}

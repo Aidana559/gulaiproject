@@ -1,3 +1,4 @@
+import { authorHref } from "@/lib/author-url";
 import UserLink from "@/components/UserLink";
 import Link from "next/link";
 import type { Book } from "@/data/books";
@@ -29,7 +30,7 @@ export default function BookCard({ book }: { book: Book }) {
         <h3 className="mt-2 line-clamp-2 font-semibold text-stone-900">{book.title}</h3>
         <p className="mt-1 text-sm">
           <Link
-            href={`/author/${encodeURIComponent(book.author)}`}
+            href={authorHref(book.author)}
             className="text-stone-500 hover:text-indigo-600 hover:underline"
           >
             {book.author}

@@ -88,17 +88,19 @@ function Credit({ info }: { info: AuthorInfo }) {
 
 export default async function AuthorProfile({
   author,
+  authorId,
   total,
   books = [],
   member = false,
 }: {
   author: string;
+  authorId?: string;
   total?: number;
   books?: BookLite[];
   
   member?: boolean;
 }) {
-  const info = await getAuthorInfo(author);
+  const info = await getAuthorInfo(author, false, authorId);
   const hasInfo = !!info && !!(info.extract || info.description || info.born || info.birthPlace || info.photo || info.died);
 
   const title = member ? (
