@@ -1,3 +1,5 @@
+export const revalidate = 60;
+
 import { Suspense } from "react";
 import Link from "next/link";
 import { FiArrowRight, FiBookOpen } from "react-icons/fi";

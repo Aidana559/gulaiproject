@@ -112,7 +112,8 @@ async function getJson<T>(url: string, retries = 1): Promise<T> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url, {
-        cache: "no-store",
+        // внешние API: кешируем ответ Next/fetch на 1 сутки (меньше повторных походов)
+        next: { revalidate: 86_400 },
         headers: { "User-Agent": UA, Accept: "application/json" },
         signal: AbortSignal.timeout(8000),
       });
@@ -480,8 +481,39 @@ async function readEntry(name: string): Promise<Entry | undefined> {
   return toEntry(row);
 }
 
+/** Короткий in-memory кеш: один процесс Next не ходит в БД/API по одному автору параллельно и повторно. */
+const MEM_TTL_MS = 5 * 60_000;
+const mem = new Map<string, { at: number; value: AuthorInfo | null }>();
+const memInflight = new Map<string, Promise<AuthorInfo | null>>();
+
 export async function getAuthorInfo(name: string, force = false, authorId?: string): Promise<AuthorInfo | null> {
   if (name.trim().length < 2) return null;
+  const cacheKey = (authorId ?? authorKey(name)) + (force ? ":force" : "");
+  if (!force) {
+    const hit = mem.get(cacheKey);
+    if (hit && Date.now() - hit.at < MEM_TTL_MS) return hit.value;
+    const pending = memInflight.get(cacheKey);
+    if (pending) return pending;
+  }
+
+  const run = (async (): Promise<AuthorInfo | null> => {
+    const value = await getAuthorInfoUncached(name, force, authorId);
+    if (!force) mem.set(cacheKey.replace(/:force$/, ""), { at: Date.now(), value });
+    return value;
+  })();
+
+  if (!force) {
+    memInflight.set(cacheKey, run);
+    try {
+      return await run;
+    } finally {
+      memInflight.delete(cacheKey);
+    }
+  }
+  return run;
+}
+
+async function getAuthorInfoUncached(name: string, force = false, authorId?: string): Promise<AuthorInfo | null> {
   const key = authorId ?? authorKey(name);
 
   const hit = await readEntry(authorId ?? name);
@@ -540,4 +572,10 @@ export async function listAuthorRecords(): Promise<Entry[]> {
 export async function saveAuthorRecord(name: string, manual: Partial<AuthorInfo>, aliases: string[]) {
   const { error } = await supabase.rpc("kitapta_author_save", { p_name: name, p_manual: manual, p_aliases: aliases });
   if (error) throw new Error(error.message);
+  // сбрасываем process-кеш по этому ключу
+  const k = authorKey(name);
+  mem.delete(k);
+  for (const key of [...mem.keys()]) {
+    if (key === k || key.startsWith(k + ":")) mem.delete(key);
+  }
 }

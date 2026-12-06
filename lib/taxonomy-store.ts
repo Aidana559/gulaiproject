@@ -48,13 +48,34 @@ function sanitize(raw: Partial<Taxonomy> | null | undefined): Taxonomy {
 }
 
 
+/** Серверный кеш таксономии: категории/жанры меняются редко. */
+const TAX_TTL_MS = 60_000;
+let taxCache: { at: number; value: Taxonomy } | null = null;
+
 export async function getTaxonomy(): Promise<Taxonomy> {
-  const [cats, genres] = await Promise.all([supabase.from("categories").select("*"), supabase.from("genres").select("id,name")]);
+  if (taxCache && Date.now() - taxCache.at < TAX_TTL_MS) {
+    setCategoryRegistry(taxCache.value.categories);
+    setGenreRegistry(taxCache.value.genres.map((g) => g.name));
+    return taxCache.value;
+  }
+  const [cats, genres] = await Promise.all([
+    supabase.from("categories").select("key,label,singular,icon,poster"),
+    supabase.from("genres").select("id,name"),
+  ]);
   if (cats.error || genres.error) throw new Error(cats.error?.message ?? genres.error?.message);
-  const t = sanitize({ categories: cats.data ?? [], genres: (genres.data ?? []).sort((a, b) => a.name.localeCompare(b.name, "ru")) });
+  const t = sanitize({
+    categories: cats.data ?? [],
+    genres: (genres.data ?? []).sort((a, b) => a.name.localeCompare(b.name, "ru")),
+  });
   setCategoryRegistry(t.categories);
   setGenreRegistry(t.genres.map((g) => g.name));
+  taxCache = { at: Date.now(), value: t };
   return t;
+}
+
+/** Сброс после админских правок категорий/жанров. */
+export function invalidateTaxonomyCache() {
+  taxCache = null;
 }
 
 async function mutate(action: string, id: string, values: Record<string, unknown> = {}): Promise<number> {
