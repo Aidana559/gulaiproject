@@ -4,13 +4,17 @@ import type { ServerBook } from "./books-store";
 
 type GenreLink = { genres: { name: string } | null };
 
+/** Явный список колонок: не тянем лишние/тяжёлые поля без нужды. */
+const BOOK_LIST_COLS =
+  "id,title,author,category_key,status,owner_name,owner_id,legacy_owner_id,city,year,pages,description,isbn,google_id,gradient,cover_url,campus,condition,views,created_at,updated_at,reviewed,hidden,deleted,owner_hidden,owner_hidden_at,hidden_until,hidden_reason,hidden_at,hidden_by,deleted_at,deleted_reason,deleted_by,moderation_note,legacy_data,book_genres(genres(name))";
+
 export async function readSupabaseBooks(): Promise<ServerBook[]> {
   const result: ServerBook[] = [];
   const size = 200;
   for (let offset = 0; ; offset += size) {
     const { data, error } = await supabase
       .from("books")
-      .select("*,book_genres(genres(name))")
+      .select(BOOK_LIST_COLS)
       .order("id")
       .range(offset, offset + size - 1);
     if (error) throw new Error(error.message);

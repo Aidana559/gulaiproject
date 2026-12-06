@@ -21,6 +21,7 @@ import {
   otherOf,
   previewOf,
   sendMessage,
+  setChatPageActive,
   unreadIn,
   useChatSession,
   useMyChats,
@@ -63,6 +64,11 @@ export default function MessagesView() {
 
 function Gate() {
   const chat = useChatSession();
+  // страница сообщений открыта — ускоряем опрос; при уходе возвращаем редкий интервал
+  useEffect(() => {
+    setChatPageActive(true);
+    return () => setChatPageActive(false);
+  }, []);
   if (chat.status === "loading") return <p className="text-stone-500">Загрузка…</p>;
   if (chat.status === "denied") {
     return (

@@ -28,6 +28,10 @@ export default function BookCover({
           // ленивая загрузка: обложки ниже экрана не качаются, пока до них не докрутили (крупная — сразу)
           loading={large ? "eager" : "lazy"}
           decoding="async"
+          // подсказка браузеру: типичные размеры карточки каталога / крупной обложки
+          width={large ? 320 : compact ? 96 : 160}
+          height={large ? 427 : compact ? 128 : 213}
+          sizes={large ? "(max-width: 640px) 80vw, 320px" : compact ? "96px" : "(max-width: 640px) 40vw, 160px"}
           className="h-full w-full object-cover"
         />
       </div>

@@ -16,6 +16,7 @@ import {
 import { useAuth } from "@/components/AuthProvider";
 import { fmtDateTime } from "@/lib/moderation-shared";
 import { GROUPS, titleOf, type NotifItem } from "@/lib/notification-ui";
+import { setNotificationsPageActive } from "@/lib/notificationsStore";
 
 const PAGE_SIZE = 10;
 const DAYS = 30; // показываем уведомления за последние 30 дней
@@ -33,6 +34,10 @@ type Cat = "all" | (typeof GROUPS)[number]["type"];
 /** Все оповещения: и новые, и прочитанные. Прочитанные остаются здесь, пока их не удалят. */
 export default function NotificationsHistory() {
   const { user, loading: authLoading } = useAuth();
+  useEffect(() => {
+    setNotificationsPageActive(true);
+    return () => setNotificationsPageActive(false);
+  }, []);
   const [items, setItems] = useState<NotifItem[] | null>(null);
   const [cat, setCat] = useState<Cat>("all");
   const [page, setPage] = useState(1);

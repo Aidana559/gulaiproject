@@ -71,17 +71,17 @@ h2 {
   letter-spacing: -0.01em;
 }
 
-/* Фон hero-блока: мягкие холмы; свою фотографию можно положить в public/hero.jpg */
+/* Фон hero-блока: мягкие холмы (SVG + градиенты). Файл public/hero.jpg опционален —
+   если его нет, 404 больше не возникает: слой с фото убран из cascade. */
 .hero-bg {
   background-color: #1d2616;
   background-image:
     linear-gradient(180deg, rgba(12, 16, 9, 0.2) 0%, rgba(12, 16, 9, 0.55) 100%),
-    url("/hero.jpg"),
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 600' preserveAspectRatio='none'%3E%3Cpath d='M0 420 C 200 330 380 330 560 400 S 920 470 1200 340 V600 H0Z' fill='%23324022' fill-opacity='.85'/%3E%3Cpath d='M0 500 C 220 430 420 450 640 500 S 1000 560 1200 470 V600 H0Z' fill='%23222d17'/%3E%3C/svg%3E"),
     radial-gradient(ellipse at 75% 15%, rgba(140, 156, 95, 0.4), transparent 55%),
     linear-gradient(135deg, #243019 0%, #324022 50%, #141b0e 100%);
-  background-size: cover, cover, 100% 100%, auto, auto;
-  background-position: center, center, bottom, center, center;
+  background-size: cover, 100% 100%, auto, auto;
+  background-position: center, bottom, center, center;
   background-repeat: no-repeat;
 }
 

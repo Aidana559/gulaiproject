@@ -141,10 +141,13 @@ function toMessage(r: Row, key: string): ChatMessage {
   return { ...base, type: "text", text: String(r.body ?? "") };
 }
 
+const MSG_COLS =
+  "id,legacy_id,sender_id,created_at,read_at,type,body,book_id,book_snapshot";
+
 /** Видимые участнику сообщения (после его «удалить у меня»), по возрастанию времени. */
 async function fetchMessages(conv: Conv, meId: string, limit = 300): Promise<ChatMessage[]> {
   const cleared = mine(conv, meId)?.cleared_at;
-  let q = supabase.from("messages").select("*").eq("conversation_id", conv.id);
+  let q = supabase.from("messages").select(MSG_COLS).eq("conversation_id", conv.id);
   if (cleared) q = q.gt("created_at", cleared);
   const { data, error } = await q
     .order("created_at", { ascending: false })
@@ -202,7 +205,8 @@ export async function listConversations(me: ChatUser): Promise<Conversation[]> {
       const parts = key.split("|");
       if (parts.length !== 2 || pairId(parts[0], parts[1]) !== key || !parts.includes(me.id)) return null;
       if (!members.some((m) => m.user_id === me.id)) return null;
-      const messages = await fetchMessages({ id: String(c.id), key, members }, me.id);
+      // для списка диалогов достаточно недавней истории (полный тред — при открытии чата)
+      const messages = await fetchMessages({ id: String(c.id), key, members }, me.id, 80);
       if (!messages.length) return null;
       const participants = parts.map((id): Party => ({ id, name: names.get(id) ?? "Пользователь" })) as [Party, Party];
       return { id: key, participants, messages, createdAt: new Date(c.created_at).toISOString() };

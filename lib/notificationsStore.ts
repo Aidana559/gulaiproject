@@ -8,10 +8,14 @@ import type { NotifItem } from "@/lib/notification-ui";
  * В Navbar колокольчик отрисован дважды (десктоп и мобильное меню, скрывается только CSS), и каждый
  * сам опрашивал /api/notifications каждые 30 секунд — запросы шли парами. Теперь на всех один запрос
  * и один таймер; пока вкладка скрыта, опрос не идёт.
+ *
+ * Интервал: 45 с в фоне сайта, 20 с на странице /notifications (если выставят setNotificationsPageActive).
  */
 export type NotifState = { items: NotifItem[]; unread: number; counts: Record<string, number> };
 
-const POLL_MS = 30_000;
+const POLL_IDLE_MS = 45_000;
+const POLL_ACTIVE_MS = 20_000;
+let pollMs = POLL_IDLE_MS;
 const EMPTY: NotifState = { items: [], unread: 0, counts: {} };
 
 let state: NotifState = EMPTY;
@@ -27,6 +31,19 @@ const subscribe = (cb: () => void) => {
   listeners.add(cb);
   return () => listeners.delete(cb);
 };
+
+/** Страница «Все оповещения» открыта — опрашиваем чаще. */
+export function setNotificationsPageActive(active: boolean) {
+  const next = active ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+  if (next === pollMs) return;
+  pollMs = next;
+  if (timer) {
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (document.visibilityState === "visible") void loadNotifications();
+    }, pollMs);
+  }
+}
 
 /**
  * Загружает непрочитанные оповещения. Параллельные вызовы объединяются в один запрос.
@@ -58,7 +75,7 @@ export function loadNotifications(force = false): Promise<void> {
 }
 
 function onVisible() {
-  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > POLL_MS / 2) void loadNotifications();
+  if (document.visibilityState === "visible" && Date.now() - lastLoadAt > pollMs / 2) void loadNotifications();
 }
 
 function acquire(userKey: string) {
@@ -72,7 +89,7 @@ function acquire(userKey: string) {
   if (subs === 1) {
     timer = setInterval(() => {
       if (document.visibilityState === "visible") void loadNotifications();
-    }, POLL_MS);
+    }, pollMs);
     document.addEventListener("visibilitychange", onVisible);
   }
   void loadNotifications();

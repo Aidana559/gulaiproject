@@ -97,8 +97,12 @@ function viewStatus(b: Booking): BookingStatus {
   return b.status;
 }
 
+/** Только нужные колонки — не тянем лишние поля из PostgREST. */
+const BOOKING_COLS =
+  "id,user_id,legacy_user_id,user_name,book_id,legacy_book_id,book_title,book_author,status,created_at,start_date,due_date,returned_at,hidden_by_borrower";
+
 async function readAll(): Promise<Booking[]> {
-  const rows = await selectAll("bookings", "*");
+  const rows = await selectAll("bookings", BOOKING_COLS);
   return rows.flatMap((r) => toBooking(r) ?? []);
 }
 
@@ -106,7 +110,7 @@ async function readAll(): Promise<Booking[]> {
 export const listAllBookings = readAll;
 
 async function getBooking(id: string): Promise<Booking | null> {
-  const { data, error } = await supabase.from("bookings").select("*").eq("id", id).maybeSingle();
+  const { data, error } = await supabase.from("bookings").select(BOOKING_COLS).eq("id", id).maybeSingle();
   if (error) throw new Error(error.message);
   return data ? toBooking(data) : null;
 }
@@ -298,7 +302,12 @@ function demoStates(list: DemoTx[]) {
   return states;
 }
 
+/** Краткий кеш статусов книг: каталог и карточки часто дергают подряд. */
+const STATES_TTL_MS = 8_000;
+let statesCache: { at: number; value: Record<string, "reserved" | "given"> } | null = null;
+
 export async function getBookStates() {
+  if (statesCache && Date.now() - statesCache.at < STATES_TTL_MS) return statesCache.value;
   const [active, demoList] = await Promise.all([
     selectAll("bookings", "id,book_id,legacy_book_id,status", (q) => q.in("status", ["reserved", "borrowed"])),
     readDemoState(true),
@@ -309,7 +318,13 @@ export async function getBookStates() {
     if (states[key] === "given") continue;
     states[key] = b.status === "borrowed" ? "given" : "reserved";
   }
+  statesCache = { at: Date.now(), value: states };
   return states;
+}
+
+/** Сброс кеша после изменения брони (issue/return/cancel). */
+export function invalidateBookStates() {
+  statesCache = null;
 }
 
 /**
@@ -364,6 +379,7 @@ export async function createBooking(input: {
   if (error) {
     throw new Error(RPC_ERRORS.find(([re]) => re.test(error.message))?.[1] ?? error.message);
   }
+  invalidateBookStates();
   const booking = toBooking(data as Row);
   if (!booking) throw new Error("Не удалось создать бронь");
   return booking;
@@ -392,6 +408,7 @@ export async function applyAction(
     p_extend_days: 7,
   });
   if (error) throw new Error(error.message);
+  invalidateBookStates();
   const b = data ? toBooking(data as Row) : null;
   if (!b) return null;
 

@@ -49,7 +49,23 @@ export type { BookRefMessage, ChatMessage, Conversation, Party, TextMessage } fr
 const KEY = `kitapta:chats:v${STORAGE_VERSION}`;
 const LEGACY_KEY = "kitapta:chats:v1";
 const importedFlag = (userId: string) => `kitapta:chats:imported:${userId}`;
-const POLL_MS = 1_500;
+/** Активная страница чата — чаще, остальной сайт — реже (экономия фоновых запросов). */
+const POLL_ACTIVE_MS = 3_000;
+const POLL_IDLE_MS = 15_000;
+let pollMs = POLL_IDLE_MS;
+/** Вызывается со страницы /messages: true — пользователь смотрит переписку. */
+export function setChatPageActive(active: boolean) {
+  const next = active ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+  if (next === pollMs) return;
+  pollMs = next;
+  // перезапускаем таймер с новым интервалом
+  if (timer) {
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (document.visibilityState === "visible" && !syncing && pending === 0) void syncNow();
+    }, pollMs);
+  }
+}
 
 export type Me = { id: string; name: string };
 
@@ -188,7 +204,7 @@ function startPolling() {
   if (timer || typeof window === "undefined") return;
   timer = setInterval(() => {
     if (document.visibilityState === "visible" && !syncing && pending === 0) void syncNow();
-  }, POLL_MS);
+  }, pollMs);
   document.addEventListener("visibilitychange", onVisible);
 }
 
