@@ -187,7 +187,7 @@ const onVisible = () => document.visibilityState === "visible" && void syncNow()
 function startPolling() {
   if (timer || typeof window === "undefined") return;
   timer = setInterval(() => {
-    if (document.visibilityState === "visible") void syncNow();
+    if (document.visibilityState === "visible" && !syncing && pending === 0) void syncNow();
   }, POLL_MS);
   document.addEventListener("visibilitychange", onVisible);
 }

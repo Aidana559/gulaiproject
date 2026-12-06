@@ -21,10 +21,10 @@ function day(value: string | null) {
 }
 
 export async function GET(req: Request) {
+  const actor = await getActor(req);
+  if (!actor) return unauthorized();
+  if (actor.role !== "admin") return forbidden();
   try {
-    const actor = await getActor(req);
-    if (!actor) return unauthorized();
-    if (actor.role !== "admin") return forbidden();
     const p = new URL(req.url).searchParams;
     const start = day(p.get("from"));
     const end = day(p.get("to"));
@@ -50,8 +50,8 @@ export async function GET(req: Request) {
       }
     }
     const [bookRows, bookingRows, moderationRows] = await Promise.all([
-      allRows("books", "id,category_key,author,owner_id"),
-      allRows("bookings", "id,book_id,legacy_book_id,book_title,user_id"),
+      allRows("books", "id,category_key,author,owner_id,created_at"),
+      allRows("bookings", "id,book_id,legacy_book_id,book_title,user_id,created_at,status"),
       allRows("moderation_logs", "id,action"),
     ]);
     const categories = await supabase.from("categories").select("key,label");
@@ -83,16 +83,14 @@ export async function GET(req: Request) {
       if (previous.error) throw previous.error;
       const days: Record<string, number> = {};
       const statuses: Record<string, number> = {};
-      for (let offset = 0; ; offset += 500) {
-        const response = await supabase.from(s.table).select(s.key === "bookings" ? "id,created_at,status" : "id,created_at").gte(s.date, from).lt(s.date, to).order("id").range(offset, offset + 499);
-        if (response.error) throw response.error;
-        const rows = (response.data ?? []) as unknown as { created_at: string; status?: string }[];
-        for (const row of rows) {
-          const date = new Date(Date.parse(row.created_at) + 18000000).toISOString().slice(0, 10);
-          days[date] = (days[date] ?? 0) + 1;
-          if (row.status) statuses[row.status] = (statuses[row.status] ?? 0) + 1;
+      const rows = s.key === "books" ? bookRows : s.key === "bookings" ? bookingRows : await allRows("users", "id,created_at");
+      for (const row of rows) {
+        const date = new Date(Date.parse(String(row.created_at)) + 18000000).toISOString().slice(0, 10);
+        days[date] = (days[date] ?? 0) + 1;
+        if (row.status) {
+          const status = String(row.status);
+          statuses[status] = (statuses[status] ?? 0) + 1;
         }
-        if (rows.length < 500) break;
       }
       return { key: s.key, previous: previous.count ?? 0, days, statuses };
     }));
