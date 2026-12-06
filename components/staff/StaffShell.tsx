@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import type { IconType } from "react-icons";
 import {
   FiAlertTriangle,
+  FiBarChart2,
   FiArrowLeft,
   FiBook,
   FiClock,
@@ -29,6 +30,7 @@ const MENUS: Record<StaffRole, { title: string; base: string; items: MenuItem[] 
     base: "/admin",
     items: [
       { slug: "", label: "Обзор", Icon: FiHome },
+      { slug: "statistics", label: "Статистика", Icon: FiBarChart2 },
       { slug: "reports", label: "Жалобы", Icon: FiAlertTriangle },
       { slug: "users", label: "Пользователи", Icon: FiUsers },
       { slug: "books", label: "Объявления", Icon: FiBook },
