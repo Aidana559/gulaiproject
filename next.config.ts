@@ -6,9 +6,7 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
-  // сжатие ответов
   compress: true,
-  // обложки с Google Books / Open Library / Supabase storage
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "books.google.com" },
@@ -19,7 +17,6 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "*.supabase.co" },
     ],
   },
-  // заголовки кеширования для статики
   async headers() {
     return [
       {
