@@ -15,7 +15,8 @@ import { isCategory } from "@/lib/categories";
 import { getTaxonomy } from "@/lib/taxonomy-store";
 
 export async function GET(req: Request) {
-  await sweepExpiredHides().catch(() => 0);
+  // фоновая уборка истёкших скрытий: список и так считает скрытие по времени (isHiddenNow), ждать её не нужно
+  void sweepExpiredHides().catch(() => 0);
 
   const sp = new URL(req.url).searchParams;
   const actor = await getActor(req);

@@ -47,7 +47,7 @@ export function useChatTyping(chat: string) {
       } finally { busy = false; }
     }
     void poll();
-    const timer = setInterval(poll, 1000);
+    const timer = setInterval(poll, 2000); // индикатор живёт 3 с, раз в 2 с достаточно (раньше каждую секунду)
     return () => {
       disposed = true;
       controller.abort();

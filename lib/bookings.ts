@@ -1,6 +1,7 @@
 import { books as staticBooks } from "@/data/books";
 import { notify, resolveUserId } from "@/lib/notifications";
 import { supabase } from "@/lib/supabase-server";
+import { invalidateBooksCache } from "@/lib/supabase-books";
 
 export type BookingStatus =
   | "reserved"
@@ -101,9 +102,41 @@ function viewStatus(b: Booking): BookingStatus {
 const BOOKING_COLS =
   "id,user_id,legacy_user_id,user_name,book_id,legacy_book_id,book_title,book_author,status,created_at,start_date,due_date,returned_at,hidden_by_borrower";
 
+/**
+ * Короткий кэш списка броней: профиль, «Транзакции», уведомления и админка читают всю таблицу bookings.
+ * Кэш на 5 с + общий inflight; создание/действие/скрытие брони сбрасывают его (invalidateBookStates).
+ */
+const ALL_TTL_MS = 5_000;
+const ALL_STALE_MS = 60_000; // после TTL отдаём прежний список сразу, а свежий грузим в фоне
+type AllCache = { at: number; data: Booking[] | null; inflight: Promise<Booking[]> | null; gen: number };
+const ga = globalThis as unknown as { __bookingsAll?: AllCache };
+const allCache = (ga.__bookingsAll ??= { at: 0, data: null, inflight: null, gen: 0 });
+
 async function readAll(): Promise<Booking[]> {
-  const rows = await selectAll("bookings", BOOKING_COLS);
-  return rows.flatMap((r) => toBooking(r) ?? []);
+  const age = allCache.data ? Date.now() - allCache.at : Infinity;
+  if (allCache.data && age < ALL_TTL_MS) return structuredClone(allCache.data);
+  if (allCache.data && age < ALL_STALE_MS) {
+    void loadAll().catch(() => undefined);
+    return structuredClone(allCache.data);
+  }
+  return structuredClone(await loadAll());
+}
+
+function loadAll(): Promise<Booking[]> {
+  if (!allCache.inflight) {
+    const gen = allCache.gen;
+    const run: Promise<Booking[]> = selectAll("bookings", BOOKING_COLS)
+      .then((rows) => {
+        const list = rows.flatMap((r) => toBooking(r) ?? []);
+        if (gen === allCache.gen) { allCache.data = list; allCache.at = Date.now(); }
+        return list;
+      })
+      .finally(() => {
+        if (allCache.inflight === run) allCache.inflight = null;
+      });
+    allCache.inflight = run;
+  }
+  return allCache.inflight as Promise<Booking[]>;
 }
 
 /** Для админ-панели: все брони (без обращения к книгам). */
@@ -242,6 +275,7 @@ export async function listBookingsForActor(actor: {
 export async function deleteCancelledBookingForBorrower(userId: string, id: string): Promise<boolean> {
   const { data, error } = await supabase.rpc("kitapta_booking_hide", { p_id: id, p_user_id: String(userId) });
   if (error) throw new Error(error.message);
+  invalidateBookStates();
   return data === true;
 }
 
@@ -304,10 +338,34 @@ function demoStates(list: DemoTx[]) {
 
 /** Краткий кеш статусов книг: каталог и карточки часто дергают подряд. */
 const STATES_TTL_MS = 8_000;
-let statesCache: { at: number; value: Record<string, "reserved" | "given"> } | null = null;
+const STATES_STALE_MS = 60_000;
+type BookStates = Record<string, "reserved" | "given">;
+let statesCache: { at: number; value: BookStates } | null = null;
+let statesInflight: Promise<BookStates> | null = null;
+let statesGen = 0;
 
-export async function getBookStates() {
-  if (statesCache && Date.now() - statesCache.at < STATES_TTL_MS) return statesCache.value;
+export async function getBookStates(): Promise<BookStates> {
+  const age = statesCache ? Date.now() - statesCache.at : Infinity;
+  if (statesCache && age < STATES_TTL_MS) return statesCache.value;
+  if (statesCache && age < STATES_STALE_MS) {
+    void loadBookStates().catch(() => undefined);
+    return statesCache.value;
+  }
+  return loadBookStates();
+}
+
+function loadBookStates(): Promise<BookStates> {
+  if (!statesInflight) {
+    const gen = statesGen;
+    const run: Promise<BookStates> = fetchBookStates(gen).finally(() => {
+      if (statesInflight === run) statesInflight = null;
+    });
+    statesInflight = run;
+  }
+  return statesInflight as Promise<BookStates>;
+}
+
+async function fetchBookStates(gen: number): Promise<BookStates> {
   const [active, demoList] = await Promise.all([
     selectAll("bookings", "id,book_id,legacy_book_id,status", (q) => q.in("status", ["reserved", "borrowed"])),
     readDemoState(true),
@@ -318,13 +376,19 @@ export async function getBookStates() {
     if (states[key] === "given") continue;
     states[key] = b.status === "borrowed" ? "given" : "reserved";
   }
-  statesCache = { at: Date.now(), value: states };
+  if (gen === statesGen) statesCache = { at: Date.now(), value: states };
   return states;
 }
 
 /** Сброс кеша после изменения брони (issue/return/cancel). */
 export function invalidateBookStates() {
   statesCache = null;
+  statesInflight = null;
+  statesGen++;
+  allCache.gen++;
+  allCache.data = null;
+  allCache.inflight = null;
+  invalidateBooksCache(); // брони меняют и статус книги в таблице books
 }
 
 /**

@@ -34,9 +34,11 @@ export default function Home() {
 }
 
 async function HomeContent() {
-  const [books, states] = await Promise.all([getAllBooks(), getBookStates()]);
-  const taxonomy = await getTaxonomy();
+  const [books, states, taxonomy] = await Promise.all([getAllBooks(), getBookStates(), getTaxonomy()]);
   const cats = taxonomy.categories;
+  // число книг по категориям считаем один раз, а не фильтруем весь каталог для каждой плитки
+  const counts = new Map<string, number>();
+  for (const b of books) counts.set(b.category, (counts.get(b.category) ?? 0) + 1);
 
   const popular = books.filter((b) => !states[String(b.id)]).slice(0, 8);
 
@@ -107,7 +109,7 @@ async function HomeContent() {
               <div className="relative">
               <p className="text-sm text-white/70">{String(i + 1).padStart(2, "0")}</p>
               <p className="mt-1 text-lg font-semibold">{c.label}</p>
-              <p className="text-sm text-white/70">{books.filter((b) => b.category === c.key).length} шт.</p>
+              <p className="text-sm text-white/70">{counts.get(c.key) ?? 0} шт.</p>
               </div>
             </Link>
           ))}

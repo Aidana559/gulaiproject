@@ -1,5 +1,5 @@
 import { supabase } from "./supabase-server";
-import { readSupabaseBooks } from "./supabase-books";
+import { invalidateBooksCache, readSupabaseBooks } from "./supabase-books";
 import { withLock, uid } from "./db";
 import {
   CANONICAL_GENRES,
@@ -50,14 +50,33 @@ function sanitize(raw: Partial<Taxonomy> | null | undefined): Taxonomy {
 
 /** Серверный кеш таксономии: категории/жанры меняются редко. */
 const TAX_TTL_MS = 60_000;
+const TAX_STALE_MS = 10 * 60_000; // после TTL отдаём прежние данные сразу, обновляем в фоне
 let taxCache: { at: number; value: Taxonomy } | null = null;
+let taxInflight: Promise<Taxonomy> | null = null;
 
 export async function getTaxonomy(): Promise<Taxonomy> {
-  if (taxCache && Date.now() - taxCache.at < TAX_TTL_MS) {
+  const age = taxCache ? Date.now() - taxCache.at : Infinity;
+  if (taxCache && age < TAX_STALE_MS) {
+    if (age >= TAX_TTL_MS) void refreshTaxonomy().catch(() => undefined);
     setCategoryRegistry(taxCache.value.categories);
     setGenreRegistry(taxCache.value.genres.map((g) => g.name));
     return taxCache.value;
   }
+  return refreshTaxonomy();
+}
+
+function refreshTaxonomy(): Promise<Taxonomy> {
+  // одновременные вызовы (страница + getAllBooks) делят один запрос, а не шлют по два
+  if (!taxInflight) {
+    const run: Promise<Taxonomy> = loadTaxonomy().finally(() => {
+      if (taxInflight === run) taxInflight = null;
+    });
+    taxInflight = run;
+  }
+  return taxInflight;
+}
+
+async function loadTaxonomy(): Promise<Taxonomy> {
   const [cats, genres] = await Promise.all([
     supabase.from("categories").select("key,label,singular,icon,poster"),
     supabase.from("genres").select("id,name"),
@@ -76,10 +95,13 @@ export async function getTaxonomy(): Promise<Taxonomy> {
 /** Сброс после админских правок категорий/жанров. */
 export function invalidateTaxonomyCache() {
   taxCache = null;
+  taxInflight = null;
 }
 
 async function mutate(action: string, id: string, values: Record<string, unknown> = {}): Promise<number> {
   const { data, error } = await supabase.rpc("kitapta_taxonomy_mutate", { p_action: action, p_id: id, p_values: values });
+  invalidateTaxonomyCache(); // иначе после правки админ до минуты видит старый список
+  invalidateBooksCache(); // переименование/удаление категории или жанра меняет и сами книги
   if (error) fail(error.message);
   return Number(data ?? 0);
 }

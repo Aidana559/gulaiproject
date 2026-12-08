@@ -6,6 +6,12 @@ import { sweepExpiredHides } from "@/lib/moderation";
 
 const dayStr = (d: Date) => d.toISOString().slice(0, 10);
 
+// Напоминания зависят только от даты и статуса брони, а клиент опрашивает эту ручку каждые 20–45 с.
+// Раньше каждый опрос заново читал все брони; теперь проверяем не чаще раза в 2 минуты на пользователя.
+const REMINDER_EVERY_MS = 2 * 60_000;
+const gr = globalThis as unknown as { __reminderAt?: Map<string, number> };
+const reminderAt = (gr.__reminderAt ??= new Map<string, number>());
+
 /** Напоминания о сроке возврата — создаём при обращении, повторно (по key) не дублируются. */
 async function ensureDueReminders(userId: string) {
   const today = dayStr(new Date());
@@ -45,7 +51,16 @@ export async function GET(req: Request) {
   if (!actor) return unauthorized();
 
   await sweepExpiredHides().catch(() => 0);
-  await ensureDueReminders(String(actor.id));
+  const uid = String(actor.id);
+  if (Date.now() - (reminderAt.get(uid) ?? 0) >= REMINDER_EVERY_MS) {
+    reminderAt.set(uid, Date.now());
+    try {
+      await ensureDueReminders(uid);
+    } catch (e) {
+      reminderAt.delete(uid);
+      throw e;
+    }
+  }
   const items = await listFor(String(actor.id));
   const params = new URL(req.url).searchParams;
 

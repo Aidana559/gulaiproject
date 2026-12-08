@@ -77,18 +77,56 @@ export async function findUserByEmail(email: string) {
   return data ? toUser(data) : undefined;
 }
 
+/**
+ * Короткий кэш пользователя по id. findUserById вызывается на КАЖДЫЙ авторизованный запрос
+ * (getSessionUser → getActor), а select("*") тянет и аватар (до ~350 КБ base64) из Supabase.
+ * Кэш на несколько секунд + общий inflight для одновременных запросов страницы.
+ * updateUser сбрасывает кэш сразу, так что блокировка/смена роли действуют мгновенно.
+ */
+const USER_TTL_MS = 5_000;
+type UserCache = { gen: number; hits: Map<string, { at: number; user: User }>; inflight: Map<string, Promise<User | undefined>> };
+const gu = globalThis as unknown as { __userCache?: UserCache };
+const uc = (gu.__userCache ??= { gen: 0, hits: new Map(), inflight: new Map() });
+
+function invalidateUser(id?: string) {
+  uc.gen++;
+  if (id === undefined) { uc.hits.clear(); uc.inflight.clear(); return; }
+  uc.hits.delete(String(id));
+  uc.inflight.delete(String(id));
+}
+
 export async function findUserById(id: string) {
-  const { data, error } = await supabase
-    .from("users")
-    .select("*")
-    .eq("id", String(id))
-    .maybeSingle();
+  const key = String(id);
+  const hit = uc.hits.get(key);
+  if (hit && Date.now() - hit.at < USER_TTL_MS) return { ...hit.user };
+  let pending = uc.inflight.get(key);
+  if (!pending) {
+    const gen = uc.gen;
+    const run: Promise<User | undefined> = (async () => {
+      const { data, error } = await supabase
+        .from("users")
+        .select("*")
+        .eq("id", key)
+        .maybeSingle();
 
-  if (error) {
-    throw new UsersStoreError(error.message);
+      if (error) {
+        throw new UsersStoreError(error.message);
+      }
+
+      const user = data ? toUser(data) : undefined;
+      if (user && gen === uc.gen) {
+        if (uc.hits.size > 500) uc.hits.clear();
+        uc.hits.set(key, { at: Date.now(), user });
+      }
+      return user;
+    })().finally(() => {
+      if (uc.inflight.get(key) === run) uc.inflight.delete(key);
+    });
+    uc.inflight.set(key, run);
+    pending = run;
   }
-
-  return data ? toUser(data) : undefined;
+  const user = await pending;
+  return user ? { ...user } : undefined;
 }
 
 export async function insertUser(input: {
@@ -198,6 +236,7 @@ export async function updateUser(
   const { data, error } = await query
     .select()
     .maybeSingle();
+  invalidateUser(id);
 
   if (error) {
     if (error.code === "23505") {

@@ -1,7 +1,23 @@
+import Image from "next/image";
 import type { Book } from "@/data/books";
 import CategoryIcon from "./CategoryIcon";
 
 type BookWithCover = Book & { coverUrl?: string | null };
+
+/**
+ * Свои загруженные обложки (Supabase Storage, до 5 МБ) отдаём через next/image:
+ * он уменьшает их под размер карточки и сжимает в WebP/AVIF. Остальные (мелкие превью Google Books и т.п.)
+ * остаются обычным <img>: хост не обязан быть в next.config, а оптимизация для них почти ничего не даёт.
+ */
+function isOptimizable(src: string) {
+  if (src.startsWith("/") && !src.startsWith("//")) return true;
+  try {
+    const u = new URL(src);
+    return u.protocol === "https:" && u.hostname.endsWith(".supabase.co");
+  } catch {
+    return false;
+  }
+}
 
 /** Обложка: фото из /uploads или CSS-градиент */
 export default function BookCover({
@@ -21,7 +37,18 @@ export default function BookCover({
           large ? "max-w-xs" : ""
         }`}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {isOptimizable(book.coverUrl) ? (
+          <Image
+            src={book.coverUrl}
+            alt={book.title}
+            fill
+            loading={large ? "eager" : "lazy"}
+            quality={75}
+            sizes={large ? "(max-width: 640px) 80vw, 320px" : compact ? "96px" : "(max-width: 640px) 40vw, 160px"}
+            className="object-cover"
+          />
+        ) : (
+        // eslint-disable-next-line @next/next/no-img-element
         <img
           src={book.coverUrl}
           alt={book.title}
@@ -34,6 +61,7 @@ export default function BookCover({
           sizes={large ? "(max-width: 640px) 80vw, 320px" : compact ? "96px" : "(max-width: 640px) 40vw, 160px"}
           className="h-full w-full object-cover"
         />
+        )}
       </div>
     );
   }

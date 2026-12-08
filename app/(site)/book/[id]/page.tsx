@@ -54,15 +54,14 @@ export default async function BookPage({ params }: { params: Promise<{ id: strin
   const libraryBook = isLibraryBook(book);
   const ownerKey = String(book.ownerId ?? book.owner);
 
-  const similarRes = await listBooks({
-    category: book.category,
-    limit: 8,
-    sort: "popular",
-  });
+  // три независимых запроса идут параллельно, а не друг за другом
+  const [similarRes, borrowers, reviews] = await Promise.all([
+    listBooks({ category: book.category, limit: 8, sort: "popular" }),
+    getBookBorrowers(Number(book.id)),
+    reviewSummary("book", String(book.id)),
+  ]);
   const similar = similarRes.books.filter((b) => String(b.id) !== String(book.id)).slice(0, 4);
-
-  const borrowers = await getBookBorrowers(Number(book.id));
-  const reviewsCount = (await reviewSummary("book", String(book.id))).count;
+  const reviewsCount = reviews.count;
 
   const genreList =
     book.genres && book.genres.length > 0
