@@ -10,7 +10,7 @@ type Details = { categories: Rank[]; authors: Rank[]; popular: Rank[]; owners: n
 type Result = { details: Details; series: Series[]; metrics: Metric[]; events: EventRow[] };
 const labels: Record<string,string> = { users: "Новые пользователи", books: "Добавлено книг", bookings: "Бронирования", returned: "Возвращено книг", cancelled: "Отменено броней", reports: "Обработано жалоб", moderation: "Действия модерации", reviews: "Отзывы", messages: "Сообщения" };
 const card = "rounded-2xl border border-[#e3dfd2] bg-[#fffdf7] p-5 shadow-sm";
-const control = "rounded-xl border border-stone-300 bg-white/70 px-3 py-2";
+const control = "rounded-xl border border-stone-300 bg-white/70 px-3 py-2 transition-colors duration-200 enabled:cursor-pointer enabled:hover:border-[#596740] enabled:hover:bg-[#596740] enabled:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#596740]/40 disabled:cursor-not-allowed disabled:opacity-50";
 function range(days: number) {
   const now = Date.now() + 18000000;
   return { from: new Date(now - (days - 1)*86400000).toISOString().slice(0,10), to: new Date(now).toISOString().slice(0,10) };
