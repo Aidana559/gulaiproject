@@ -1,4 +1,3 @@
-import { connection } from "next/server";
 import { books as staticBooks } from "@/data/books";
 import { notify, resolveUserId } from "@/lib/notifications";
 import { supabase } from "@/lib/supabase-server";
@@ -24,6 +23,7 @@ export interface Booking {
   startDate: string;
   dueDate: string;
   returnedAt?: string;
+  /** заемщик скрыл отмененную бронь из своего списка */
   hiddenByBorrower?: boolean;
 }
 
@@ -49,6 +49,7 @@ const PAGE = 1000;
 const d10 = (v: unknown) => (v == null ? undefined : String(v).slice(0, 10));
 const isId = (v: unknown) => Number.isSafeInteger(Number(v)) && Number(v) >= 0;
 
+/** Все строки таблицы постранично (PostgREST отдаёт не больше 1000 за запрос). */
 async function selectAll(table: string, columns: string, filter?: (q: any) => any): Promise<Row[]> {
   const out: Row[] = [];
   for (let from = 0; ; from += PAGE) {
@@ -61,6 +62,11 @@ async function selectAll(table: string, columns: string, filter?: (q: any) => an
   }
 }
 
+/**
+ * Строка bookings -> Booking.
+ * Книга определяется по legacy_book_id: у исторических броней book_id может быть null
+ * (книги уже нет), такие записи остаются в выдаче и никогда не удаляются.
+ */
 function toBooking(row: Row): Booking | null {
   const bookId = Number(row.legacy_book_id ?? row.book_id);
   if (!Number.isFinite(bookId)) return null;
@@ -91,6 +97,7 @@ function viewStatus(b: Booking): BookingStatus {
   return b.status;
 }
 
+/** Только нужные колонки — не тянем лишние поля из PostgREST. */
 const BOOKING_COLS =
   "id,user_id,legacy_user_id,user_name,book_id,legacy_book_id,book_title,book_author,status,created_at,start_date,due_date,returned_at,hidden_by_borrower";
 
@@ -99,6 +106,7 @@ async function readAll(): Promise<Booking[]> {
   return rows.flatMap((r) => toBooking(r) ?? []);
 }
 
+/** Для админ-панели: все брони (без обращения к книгам). */
 export const listAllBookings = readAll;
 
 async function getBooking(id: string): Promise<Booking | null> {
@@ -107,6 +115,7 @@ async function getBooking(id: string): Promise<Booking | null> {
   return data ? toBooking(data) : null;
 }
 
+/** Номера книг, на которые уже ссылаются брони, транзакции и отзывы (чтобы не выдавать их id заново). */
 export async function referencedBookIds(): Promise<Set<number>> {
   const used = new Set<number>();
   const add = (v: unknown) => { if (v != null && isId(v)) used.add(Number(v)); };
@@ -178,6 +187,11 @@ export async function getBookingsByUser(userId: string) {
 
 type Owner = { ownerId?: string; ownerName?: string };
 
+/**
+ * Владельцы всех книг одним проходом. Раньше resolveBookOwner вызывался для КАЖДОЙ брони
+ * и каждый раз перечитывал каталог и статусы (N × несколько файлов).
+ * Правила те же, что у resolveBookOwner: книга из каталога/объявлений, иначе — статические данные.
+ */
 async function ownersIndex(): Promise<(bookId: number) => Owner> {
   const { getAllBooks } = await import("@/lib/books-store");
   const byId = new Map<string, Owner>();
@@ -205,7 +219,10 @@ export async function listBookingsForActor(actor: {
     const owner = ownerOf(b.bookId);
     const isBorrower = String(b.userId) === String(actor.id);
     const isMgr = canManageBook(actor, owner);
+
+    // Видят только участники брони: читатель, владелец книги, админ/модератор.
     if (!isBorrower && !isMgr) continue;
+    // «Удалённая» читателем отменённая бронь в БД остаётся (история), но участникам её не показываем
     if (b.hiddenByBorrower && b.status === "cancelled" && actor.role !== "admin" && actor.role !== "moderator") continue;
 
     result.push({
@@ -218,6 +235,10 @@ export async function listBookingsForActor(actor: {
   return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/**
+ * «Удаление» отменённой брони читателем. Запись в БД остаётся (история операций),
+ * ставится флаг hidden_by_borrower — после этого бронь не показывается ни читателю, ни владельцу.
+ */
 export async function deleteCancelledBookingForBorrower(userId: string, id: string): Promise<boolean> {
   const { data, error } = await supabase.rpc("kitapta_booking_hide", { p_id: id, p_user_id: String(userId) });
   if (error) throw new Error(error.message);
@@ -235,6 +256,11 @@ export async function isBookTaken(bookId: number) {
   return String(bookId) in demoStates(await readDemoState(true));
 }
 
+/**
+ * Демо-транзакции (страница «Транзакции») хранятся на клиенте, а их копия синхронизируется
+ * в таблицу transactions, чтобы каталог и «Транзакции» считали одно и то же.
+ * Строки, которые клиент удалил, остаются в таблице (status = cancelled, legacy_data.removed) и сюда не попадают.
+ */
 const ACTIVE_DEMO = ["reserved", "borrowed", "overdue"];
 
 export async function readDemoState(activeOnly = false): Promise<DemoTx[]> {
@@ -258,6 +284,7 @@ export async function readDemoState(activeOnly = false): Promise<DemoTx[]> {
     }));
 }
 
+/** items — актуальный список клиента, removed — id, удалённые клиентом. Ничего физически не удаляется. */
 export async function writeDemoState(items: DemoTx[], removed: string[] = []) {
   const { error } = await supabase.rpc("kitapta_transactions_sync", { p_items: items, p_removed: removed });
   if (error) throw new Error(error.message);
@@ -275,11 +302,11 @@ function demoStates(list: DemoTx[]) {
   return states;
 }
 
+/** Краткий кеш статусов книг: каталог и карточки часто дергают подряд. */
 const STATES_TTL_MS = 8_000;
 let statesCache: { at: number; value: Record<string, "reserved" | "given"> } | null = null;
 
 export async function getBookStates() {
-  await connection();
   if (statesCache && Date.now() - statesCache.at < STATES_TTL_MS) return statesCache.value;
   const [active, demoList] = await Promise.all([
     selectAll("bookings", "id,book_id,legacy_book_id,status", (q) => q.in("status", ["reserved", "borrowed"])),
@@ -295,10 +322,18 @@ export async function getBookStates() {
   return states;
 }
 
+/** Сброс кеша после изменения брони (issue/return/cancel). */
 export function invalidateBookStates() {
   statesCache = null;
 }
 
+/**
+ * Живой статус КАЖДОЙ книги, у которой он не «Доступна»: reserved / given / returned.
+ * Берётся из броней (таблица bookings) и демо-транзакций (таблица transactions) — теми же правилами, что и в каталоге
+ * (getBookStates), поэтому профиль, каталог и «Транзакции» всегда совпадают и обновляются сами
+ * при бронировании, выдаче, возврате и отмене. «returned» — когда последняя бронь книги завершена
+ * возвратом и новой активной нет. Отдаёт только статусы: без имён читателей и дат.
+ */
 export async function getBookLiveStatuses(): Promise<Record<string, "reserved" | "given" | "returned">> {
   const out: Record<string, "reserved" | "given" | "returned"> = { ...(await getBookStates()) };
   const latest = new Map<string, { status: string; createdAt: string }>();
@@ -330,6 +365,9 @@ export async function createBooking(input: {
   if (input.bookId == null || Number.isNaN(Number(input.bookId))) {
     throw new Error("bookId обязателен");
   }
+
+  // Проверка «книга свободна?», запись брони, журнал и статус книги — одна транзакция в БД
+  // с блокировкой по книге, плюс уникальный индекс «одна активная бронь на книгу».
   const { data, error } = await supabase.rpc("kitapta_booking_create", {
     p_user_id: String(input.userId),
     p_user_name: input.userName ?? null,
@@ -357,6 +395,8 @@ export async function applyAction(
   const owner = await resolveBookOwner(current.bookId);
   if (!allowedActionsFor(current, actor, owner).includes(action)) return null;
 
+  // Повторная проверка перехода и сама запись — атомарно в БД (строка брони заблокирована,
+  // статус книги и журнал операций обновляются в той же транзакции).
   const { data, error } = await supabase.rpc("kitapta_booking_apply", {
     p_id: id,
     p_action: action,
@@ -372,8 +412,10 @@ export async function applyAction(
   const b = data ? toBooking(data as Row) : null;
   if (!b) return null;
 
+  // Бронь уже сохранена: сбой уведомления не должен превращать успешное действие в ошибку
   try {
     const ownerUserId = await resolveUserId(owner);
+    // key делает уведомление идемпотентным: повтор того же действия не создаёт дубль
     const key = (who: string) => `booking:${b.id}:${action}:${b.dueDate}:${who}`;
     const byBorrower = String(b.userId) === String(actor.id);
     const title = `«${b.bookTitle}»`;

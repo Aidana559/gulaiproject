@@ -1,4 +1,3 @@
-import { connection } from "next/server";
 import { supabase } from "./supabase-server";
 import { readSupabaseBooks } from "./supabase-books";
 import { withLock, uid } from "./db";
@@ -48,11 +47,12 @@ function sanitize(raw: Partial<Taxonomy> | null | undefined): Taxonomy {
   };
 }
 
+
+/** Серверный кеш таксономии: категории/жанры меняются редко. */
 const TAX_TTL_MS = 60_000;
 let taxCache: { at: number; value: Taxonomy } | null = null;
 
 export async function getTaxonomy(): Promise<Taxonomy> {
-  await connection();
   if (taxCache && Date.now() - taxCache.at < TAX_TTL_MS) {
     setCategoryRegistry(taxCache.value.categories);
     setGenreRegistry(taxCache.value.genres.map((g) => g.name));
@@ -73,6 +73,7 @@ export async function getTaxonomy(): Promise<Taxonomy> {
   return t;
 }
 
+/** Сброс после админских правок категорий/жанров. */
 export function invalidateTaxonomyCache() {
   taxCache = null;
 }
@@ -82,6 +83,9 @@ async function mutate(action: string, id: string, values: Record<string, unknown
   if (error) fail(error.message);
   return Number(data ?? 0);
 }
+
+
+
 
 const cleanLabel = (v: unknown, max: number) =>
   String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max);

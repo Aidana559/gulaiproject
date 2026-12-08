@@ -59,7 +59,7 @@ export default function StatisticsPanel() {
   }
   return <div className="mt-5 space-y-5">
     <div className={card}>
-      <div className="flex flex-wrap gap-2">{["7","30","90","custom"].map(p => <button key={p} type="button" className={`${control} ${period===p ? "!bg-[#596740] text-white" : ""}`} onClick={() => {setPeriod(p);if(p!=="custom"){const r=range(Number(p));setDates(r);setApplied(r);}}}>{p==="custom"?"Свой период":`${p} дней`}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{["7","30","90","custom"].map(p => <button key={p} type="button" className={`${control} ${period===p ? "bg-[#596740]! text-white" : ""}`} onClick={() => {setPeriod(p);if(p!=="custom"){const r=range(Number(p));setDates(r);setApplied(r);}}}>{p==="custom"?"Свой период":`${p} дней`}</button>)}</div>
       <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();setApplied({...dates});}}>
         <label className="text-sm">С<input className={`${control} block`} type="date" required value={dates.from} max={dates.to} onChange={e=>{setPeriod("custom");setDates({...dates,from:e.target.value});}}/></label>
         <label className="text-sm">По<input className={`${control} block`} type="date" required value={dates.to} min={dates.from} onChange={e=>{setPeriod("custom");setDates({...dates,to:e.target.value});}}/></label>
@@ -73,7 +73,7 @@ export default function StatisticsPanel() {
         {series.map(s=>{const count=data.metrics.find(m=>m.key===s.key)?.count??0;const delta=count-s.previous;return <div key={s.key} className="sm:px-4"><p className="text-sm text-stone-600">{labels[s.key]}</p><p className="my-2 text-4xl text-[#485735]">{count}</p><p className="text-sm text-stone-600">{delta>0?"+":""}{delta} к предыдущему периоду</p></div>;})}
       </div>
       <div className="mt-6 border-t border-stone-200 pt-5"><h2 className="text-xl">Динамика активности</h2><div className="my-3 flex flex-wrap gap-4">{series.map(s=><span key={s.key} className="flex items-center gap-2 text-sm"><span className="h-3 w-3 rounded-full" style={{background:colors[s.key]}}/>{labels[s.key]}</span>)}</div>
-      <div className="overflow-x-auto"><svg viewBox="0 0 750 215" className="min-w-[500px] w-full" role="img" aria-label="Динамика активности по дням">
+      <div className="overflow-x-auto"><svg viewBox="0 0 750 215" className="min-w-125 w-full" role="img" aria-label="Динамика активности по дням">
       {Array.from({length:5},(_,i)=><g key={i}><line x1={42} x2={722} y1={y(i*step)} y2={y(i*step)} stroke="#ded8ca" strokeDasharray="4 4"/><text x={34} y={y(i*step)+4} textAnchor="end" fontSize="11" fill="#78716c">{i*step}</text></g>)}
       {days.map((d,i)=>(i%Math.max(1,Math.ceil(days.length/8))===0||i===days.length-1)&&<text key={d} x={x(i)} y={202} textAnchor="middle" fontSize="11" fill="#78716c">{d.slice(8)}.{d.slice(5,7)}</text>)}
       {series.map(s=><g key={s.key}><polyline points={days.map((d,i)=>`${x(i)},${y(s.days[d]??0)}`).join(" ")} fill="none" stroke={colors[s.key]} strokeWidth="2.5" strokeLinejoin="round"/>{days.map((d,i)=><circle key={d} cx={x(i)} cy={y(s.days[d]??0)} r={days.length>90?2:4} fill={colors[s.key]}><title>{d}: {labels[s.key]} — {s.days[d]??0}</title></circle>)}</g>)}
@@ -84,7 +84,7 @@ export default function StatisticsPanel() {
     <section className={card}>
       <h2 className="text-xl">Детальная статистика</h2>
       <div className="my-4 flex flex-wrap gap-2" role="group" aria-label="Направление статистики">
-        {[["books","Книги"],["users","Пользователи"],["bookings","Бронирования"],["moderation","Модерация"]].map(([key,label])=><button key={key} type="button" aria-pressed={section===key} className={`${control} ${section===key?"!bg-[#596740] text-white":""}`} onClick={()=>setSection(key)}>{label}</button>)}
+        {[["books","Книги"],["users","Пользователи"],["bookings","Бронирования"],["moderation","Модерация"]].map(([key,label])=><button key={key} type="button" aria-pressed={section===key} className={`${control} ${section===key?"bg-[#596740]! text-white":""}`} onClick={()=>setSection(key)}>{label}</button>)}
       </div>
       {section==="books" && <div className="grid gap-6 lg:grid-cols-2"><Ranking title="Категории новых книг" rows={data.details.categories}/><Ranking title="Авторы новых книг (по указанному имени)" rows={data.details.authors}/></div>}
       {section==="users" && <div className="grid gap-4 sm:grid-cols-3">{[["Новые пользователи",data.metrics.find(m=>m.key==="users")?.count??0],["Добавляли книги",data.details.owners],["Создавали бронирования",data.details.borrowers]].map(([label,count])=><div key={label} className="border-b border-stone-200 pb-3"><p className="text-sm text-stone-600">{label}</p><p className="text-3xl text-[#485735]">{count}</p></div>)}</div>}
@@ -95,5 +95,5 @@ export default function StatisticsPanel() {
 }
 function Ranking({title,rows}:{title:string;rows:Rank[]}) {
   const max = Math.max(1,...rows.map(r=>r.count));
-  return <div><h3 className="mb-4 text-lg">{title}</h3>{!rows.length && <p className="text-sm text-stone-500">Нет данных за выбранный период.</p>}<div className="space-y-4">{rows.map((r,i)=><div key={i} className="flex items-center gap-3"><span className="text-sm text-stone-500">{String(i+1).padStart(2,"0")}</span><div className="min-w-0 flex-1"><p className="mb-1 break-words text-sm">{r.label}</p><div className="h-2 rounded-full bg-[#e9e4d7]"><div className="h-2 rounded-full bg-[#78845e]" style={{width:`${r.count/max*100}%`}}/></div></div><strong>{r.count}</strong></div>)}</div></div>;
+  return <div><h3 className="mb-4 text-lg">{title}</h3>{!rows.length && <p className="text-sm text-stone-500">Нет данных за выбранный период.</p>}<div className="space-y-4">{rows.map((r,i)=><div key={i} className="flex items-center gap-3"><span className="text-sm text-stone-500">{String(i+1).padStart(2,"0")}</span><div className="min-w-0 flex-1"><p className="mb-1 wrap-break-word text-sm">{r.label}</p><div className="h-2 rounded-full bg-[#e9e4d7]"><div className="h-2 rounded-full bg-[#78845e]" style={{width:`${r.count/max*100}%`}}/></div></div><strong>{r.count}</strong></div>)}</div></div>;
 }
